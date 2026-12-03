@@ -112,6 +112,25 @@ pub(super) fn install_window_chrome(window: &Window) -> gpui::Result<()> {
     Ok(())
 }
 
+fn register_with_taskbar(handle: HWND) -> gpui::Result<()> {
+    // PopUp kinds are created as WS_EX_TOOLWINDOW so popups stay off the taskbar
+    // and out of Alt+Tab. The curtain is the process's only window until the
+    // handoff, and Explorer only evaluates taskbar membership when an HWND is
+    // shown, so the style must be corrected while this one is still hidden.
+    let style = unsafe { GetWindowLongPtrW(handle, GWL_EXSTYLE) } as u32;
+    unsafe {
+        SetWindowLongPtrW(
+            handle,
+            GWL_EXSTYLE,
+            ((style & !WS_EX_TOOLWINDOW.0) | WS_EX_APPWINDOW.0) as isize,
+        )
+    };
+    if unsafe { GetWindowLongPtrW(handle, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0 {
+        bail!("could not register the startup window with the taskbar");
+    }
+    Ok(())
+}
+
 fn align_initial_client_origin(window: &Window, origin: POINT) -> gpui::Result<()> {
     let handle = hwnd(window);
     let mut outer = RECT::default();
@@ -236,7 +255,11 @@ fn open_startup_with(
     let opened = cx.open_window(
         WindowOptions {
             show: false,
-            titlebar: None,
+            titlebar: Some(TitlebarOptions {
+                title: Some("ClickSync".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
             kind: gpui::WindowKind::PopUp,
             is_resizable: false,
             is_minimizable: false,
@@ -276,6 +299,7 @@ fn open_startup_with(
     opened.update(cx, |_, window, _| {
         configure_startup_chrome(hwnd(window))?;
         install_window_chrome(window)?;
+        register_with_taskbar(hwnd(window))?;
         window.activate_window();
         Ok::<_, gpui::private::anyhow::Error>(())
     })??;
