@@ -1,0 +1,6 @@
+# Developer shortcuts. Plain `cargo build` / `cargo test` behavior is unchanged.
+[alias]
+app = "run --release -p clicksync-app --bin clicksync-app --locked"
+app-dev = "run --profile dev-opt -p clicksync-app --bin clicksync-app --locked"
+capture = "build -p clicksync-capture --bin clicksync-capture --locked"
+t = "test --workspace --locked"

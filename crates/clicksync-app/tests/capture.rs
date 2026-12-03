@@ -18,7 +18,7 @@ fn worker_path() -> PathBuf {
     let path = target.join("clicksync-capture.exe");
     assert!(
         path.is_file(),
-        "required capture worker is missing: {}",
+        "required capture worker is missing: {}; build it with `cargo build -p clicksync-capture --bin clicksync-capture` or point CLICKSYNC_CAPTURE_EXE at it",
         path.display()
     );
     path

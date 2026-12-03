@@ -12,12 +12,17 @@
 ## 构建与测试
 
 ```pwsh
-cargo run --release -p clicksync-app --bin clicksync-app --locked  # 启动应用
-cargo test --workspace --locked                                    # 全部测试
-cargo fmt --all                                                     # 提交前；仓库当前 fmt 干净
+cargo app         # 启动应用（release）
+cargo app-dev     # 启动应用（dev-opt：依赖 O2、workspace 不优化；首次冷编译慢，之后迭代快且界面不卡）
+cargo capture     # 单独跑 app 测试前先构建 clicksync-capture.exe
+cargo t           # cargo test --workspace --locked
+cargo fmt --all   # 提交前；仓库当前 fmt 干净
 ```
 
-- `clicksync-app/tests/capture.rs` 断言 `target/<profile>/clicksync-capture.exe` 存在（或 `CLICKSYNC_CAPTURE_EXE` 指向它）。Cargo 只构建被选中包的 bin，单独跑 `cargo test -p clicksync-app` 前先 `cargo build -p clicksync-capture --bin clicksync-capture`。
+别名在 `.cargo/config.toml`。`dev-opt` 是独立 profile，`dev` 保持原样，`cargo test` 的行为不受影响。
+
+- `clicksync-app/tests/capture.rs` 断言 `target/<profile>/clicksync-capture.exe` 存在（或 `CLICKSYNC_CAPTURE_EXE` 指向它）。Cargo 只构建被选中包的 bin，单独跑 `cargo test -p clicksync-app` 前先 `cargo capture`；`cargo t` 不需要。
+- `scripts/check-pins.ps1` 机器检查"注册表依赖全部 `=`"，CI 每次跑；新增依赖不合规会在 CI 失败。
 - 图表/GPU 测试要求真实 D3D11 硬件设备（只走 `D3D_DRIVER_TYPE_HARDWARE`，没有 WARP 回退）。
 - 分配契约：采集、图表分析等热路径用 `allocation_counter::measure` 断言 `count_total == 0`，由测试强制执行；改动热路径时保持这些断言成立。常驻内存统一从 `SharedByteBudget` 预留（`BudgetReservation` 析构即释放）。
 - 部分测试会落 JSON 报告：默认写到 `artifacts/<阶段>/`（已 gitignore），设置 `CLICKSYNC_*_REPORT_DIR` 可改位置。
@@ -47,4 +52,4 @@ cargo fmt --all                                                     # 提交前�
 
 `.gitignore` 只忽略构建产物（`target/`、`artifacts/`、`.codegraph/` 等）和个人目录（`plans/`、`.vscode/`、`.codex/`、`.agents/`）；`docs/`、`scripts/`、`.github/`、本文件和所有 `*.md` 都入库。行尾由 `.gitattributes` 统一为 LF。
 
-CI 在 `.github/workflows/ci.yml`（`windows-latest`）：`fmt --check`、`clippy -D warnings`、core/ipc/capture 三个无硬件依赖 crate 的测试、全部测试目标只编译不运行，以及 GPUI 漂移校验。chart/app 的 GPU 测试需要真实 D3D11 设备且没有 `#[ignore]`，CI 不执行它们。
+CI 在 `.github/workflows/ci.yml`（`windows-latest`）：`fmt --check`、`=` 锁版检查、`clippy -D warnings`、core/ipc/capture 三个无硬件依赖 crate 的测试、全部测试目标只编译不运行，以及 GPUI 漂移校验。chart/app 的 GPU 测试需要真实 D3D11 设备且没有 `#[ignore]`，CI 不执行它们。

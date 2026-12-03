@@ -31,3 +31,12 @@ allocation-counter = "=0.8.1"
 
 [patch.crates-io]
 gpui = { path = "vendor/gpui-0.2.2" }
+
+# Opt-in profile for UI iteration: dependencies are optimized so GPUI stays
+# responsive, workspace crates stay unoptimized so rebuilds stay incremental.
+# `dev` is deliberately untouched so test behavior does not change.
+[profile.dev-opt]
+inherits = "dev"
+
+[profile.dev-opt.package."*"]
+opt-level = 2
