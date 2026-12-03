@@ -1,5 +1,7 @@
 //! Shared device presentation; classification and identity live in core::devices.
 use super::*;
+use crate::i18n::Locale;
+use crate::i18n::strings::shared as S;
 use clicksync_core::devices::{DeviceChoice, EndpointKind};
 
 #[derive(Clone, Default)]
@@ -9,11 +11,11 @@ pub(super) fn text_trigger(
     id: impl Into<gpui::SharedString>,
     label: Option<&str>,
     palette: design::Palette,
-    english: bool,
+    locale: Locale,
     enabled: bool,
     anchor: &Anchor,
 ) -> gpui::Stateful<gpui::Div> {
-    trigger_content(id, label, english, anchor)
+    trigger_content(id, label, locale, anchor)
         .h(px(45.0))
         .border_b_1()
         .border_color(rgb(palette.hairline))
@@ -30,20 +32,11 @@ pub(super) fn text_trigger(
 fn trigger_content(
     id: impl Into<gpui::SharedString>,
     label: Option<&str>,
-    english: bool,
+    locale: Locale,
     anchor: &Anchor,
 ) -> gpui::Stateful<gpui::Div> {
     let anchor = anchor.clone();
-    let label = label.map_or_else(
-        || {
-            if english {
-                "Select mouse".into()
-            } else {
-                "选择鼠标".into()
-            }
-        },
-        str::to_owned,
-    );
+    let label = label.map_or_else(|| locale.of(S::SELECT_MOUSE).to_owned(), str::to_owned);
     div()
         .id(id.into())
         .relative()
@@ -66,7 +59,7 @@ pub(super) fn option(
     choice: &DeviceChoice,
     selected: bool,
     palette: design::Palette,
-    english: bool,
+    locale: Locale,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id.into())
@@ -91,7 +84,7 @@ pub(super) fn option(
         .child(
             div()
                 .w_full()
-                .text_size(px(design::Typography::for_language(english).combo))
+                .text_size(px(design::Typography::for_locale(locale).combo))
                 .child(choice.label.clone()),
         )
         .child(
@@ -106,11 +99,7 @@ pub(super) fn option(
                 div()
                     .text_size(px(11.0))
                     .text_color(rgb(palette.muted))
-                    .child(if english {
-                        "Movement not yet observed"
-                    } else {
-                        "待确认运动"
-                    }),
+                    .child(locale.of(S::MOVEMENT_NOT_OBSERVED)),
             )
         })
 }

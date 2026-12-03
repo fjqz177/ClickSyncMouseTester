@@ -1,5 +1,7 @@
 use super::*;
 use crate::backend::{AppStatus, CapturePhase, SessionPrefix};
+use crate::i18n::strings::polling as S;
+use crate::i18n::strings::shared;
 use crate::product::polling_stream::Frame;
 use clicksync_chart::analysis::polling::{PollingMetrics, PollingMode, RateStatus};
 use std::time::Instant;
@@ -69,7 +71,7 @@ impl Feedback {
 #[derive(PartialEq)]
 struct ContentKey {
     dark: bool,
-    english: bool,
+    locale: Locale,
     status: Status,
     pending: bool,
     locked: bool,
@@ -418,7 +420,7 @@ impl GpuiHost {
             "discover",
             clicksync_core::protocol::ControlCommand::RescanDevices,
         ) {
-            self.control_error = Some(error);
+            self.control_error = Some(Issue::Diagnostic(error));
         }
     }
     pub(super) fn update_polling_status(&mut self, status: &AppStatus) -> bool {
@@ -583,7 +585,7 @@ impl GpuiHost {
             .filter(|_| self.polling.has_session());
         let key = ContentKey {
             dark: self.settings.dark,
-            english: self.settings.english,
+            locale: self.settings.locale,
             status: self.polling.status,
             pending: self.runtime.borrow().pending_action().is_some(),
             locked: self.lock.locked(),
@@ -593,11 +595,7 @@ impl GpuiHost {
             current: self.polling.current_text.clone(),
             empty: self.polling.empty_text.clone(),
             peak: metrics.map(|frame| frame.metrics.peak_rate),
-            error: localized_ui_error(
-                &self.control_error,
-                &self.backend_error,
-                self.settings.english,
-            ),
+            error: localized_ui_error(&self.control_error, &self.backend_error, self.locale()),
             quality: self.polling.quality,
         };
         if self.polling.clearing_since.is_some() || self.polling.content_key.as_ref() != Some(&key)
@@ -695,7 +693,7 @@ impl GpuiHost {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
-        let typography = design::Typography::for_language(self.settings.english);
+        let typography = design::Typography::for_locale(self.settings.locale);
         let now = Instant::now();
         let (status_alpha, status_moving) = self.polling.status_motion.sample(now);
         if status_moving {
@@ -721,115 +719,41 @@ impl GpuiHost {
             + px(14.0);
         let (pill, notes) = match self.polling.status {
             Status::Incomplete => (
-                self.text("数据不完整", "Incomplete data"),
-                self.text(
-                    "本次测量已中断，可重新测试或结束并清空。",
-                    "Measurement interrupted. Start a new test or clear the results.",
-                ),
+                self.t(shared::INCOMPLETE_DATA),
+                self.t(S::INTERRUPTED_CLEAR),
             ),
-            Status::Reconnected => (
-                self.text("需要重新测试", "New test required"),
-                self.text(
-                    "鼠标已连接，上次测量已中断。可重新测试或清空结果。",
-                    "Mouse connected. The previous measurement was interrupted. Start a new test or clear the results.",
-                ),
-            ),
+            Status::Reconnected => (self.t(S::NEW_TEST_REQUIRED), self.t(S::MOUSE_CONNECTED)),
             Status::Measuring if self.polling.quality != RateStatus::Valid => {
                 match self.polling.quality {
-                    RateStatus::WarmingUp => (
-                        self.text("采样中", "Sampling"),
-                        self.text(
-                            "持续移动鼠标，等待完整测量窗口。",
-                            "Keep moving while a complete measurement window fills.",
-                        ),
-                    ),
-                    RateStatus::Delayed => (
-                        self.text("数据滞后", "Data delayed"),
-                        self.text(
-                            "保留上次读数，等待采集处理跟上。",
-                            "Holding the last reading while capture catches up.",
-                        ),
-                    ),
+                    RateStatus::WarmingUp => (self.t(S::SAMPLING), self.t(S::KEEP_MOVING_WHILE)),
+                    RateStatus::Delayed => {
+                        (self.t(S::DATA_DELAYED), self.t(S::HOLDING_LAST_READING))
+                    }
                     RateStatus::Incomplete => (
-                        self.text("数据不完整", "Incomplete data"),
-                        self.text(
-                            "本次测量不可继续，请重新开始。",
-                            "Start a new measurement to obtain complete data.",
-                        ),
+                        self.t(shared::INCOMPLETE_DATA),
+                        self.t(S::START_NEW_MEASUREMENT),
                     ),
-                    RateStatus::OutOfRange => (
-                        self.text("超出范围", "Out of range"),
-                        self.text(
-                            "报告率超过当前测量范围。",
-                            "The report rate exceeds the measurement range.",
-                        ),
-                    ),
+                    RateStatus::OutOfRange => {
+                        (self.t(S::OUT_OF_RANGE), self.t(S::REPORT_RATE_EXCEEDS))
+                    }
                     RateStatus::Valid => unreachable!(),
                 }
             }
-            Status::Measuring => (
-                self.text("检测中", "Measuring"),
-                self.text(
-                    "移动鼠标，查看实时回报率。",
-                    "Move the mouse to measure its report rate.",
-                ),
-            ),
-            Status::Paused => (
-                self.text("已暂停", "Paused"),
-                self.text(
-                    "读数与曲线已保留，可追加记录。",
-                    "Readings and trace are saved. Resume to add more reports.",
-                ),
-            ),
-            Status::Cleared => (
-                self.text("已清空", "Cleared"),
-                self.text(
-                    "本次结果已清空，可以重新开始测试。",
-                    "Results cleared. Ready for a new test.",
-                ),
-            ),
-            Status::Disconnected => (
-                self.text("设备已断开", "Disconnected"),
-                self.text(
-                    "连接鼠标并重新选择设备后开始测试。",
-                    "Reconnect the mouse and select a device to start again.",
-                ),
-            ),
-            Status::NoDevices => (
-                self.text("没有设备", "No devices"),
-                self.text(
-                    "连接并移动鼠标以确认设备，必要时重新扫描。",
-                    "Connect and move a mouse to identify it, then rescan if needed.",
-                ),
-            ),
+            Status::Measuring => (self.t(S::MEASURING), self.t(S::MOVE_MOUSE_MEASURE)),
+            Status::Paused => (self.t(shared::PAUSED), self.t(S::READINGS_TRACE_SAVED)),
+            Status::Cleared => (self.t(S::CLEARED), self.t(S::RESULTS_CLEARED)),
+            Status::Disconnected => (self.t(S::DISCONNECTED), self.t(S::RECONNECT_MOUSE_SELECT)),
+            Status::NoDevices => (self.t(S::NO_DEVICES), self.t(S::CONNECT_MOVE_RESCAN)),
             Status::NeedDevice => (
-                self.text("请选择设备", "Select a device"),
+                self.t(S::SELECT_A_DEVICE),
                 if has_session {
-                    self.text(
-                        "本次测量已中断，请重新选择鼠标后测试。",
-                        "Measurement interrupted. Select a mouse to start a new test.",
-                    )
+                    self.t(S::INTERRUPTED_SELECT)
                 } else {
-                    self.text(
-                        "选择目标鼠标后开始测试。",
-                        "Select a mouse to start testing.",
-                    )
+                    self.t(S::SELECT_MOUSE_START)
                 },
             ),
-            Status::Refreshed => (
-                self.text("设备已刷新", "Devices refreshed"),
-                self.text(
-                    "设备列表已更新，可以开始测试。",
-                    "Device list updated. Ready to start testing.",
-                ),
-            ),
-            Status::Ready => (
-                self.text("准备就绪", "Ready"),
-                self.text(
-                    "选择目标鼠标，开始后持续移动。",
-                    "Choose a mouse, start the test, then keep moving it.",
-                ),
-            ),
+            Status::Refreshed => (self.t(S::DEVICES_REFRESHED), self.t(S::DEVICE_LIST_UPDATED)),
+            Status::Ready => (self.t(shared::READY), self.t(S::CHOOSE_MOUSE)),
         };
         let mut metrics_row = div()
             .relative()
@@ -841,15 +765,12 @@ impl GpuiHost {
             .pb(px(28.0));
         for (title, value) in [
             (
-                self.text("峰值档位", "PEAK TIER"),
+                self.t(S::PEAK_TIER),
                 metrics
                     .filter(|m| m.peak_rate > 0)
                     .map_or("--".into(), |metrics| format!("{} Hz", metrics.peak_rate)),
             ),
-            (
-                self.text("空包率", "EMPTY PACKETS"),
-                self.polling.empty_text.clone(),
-            ),
+            (self.t(S::EMPTY_PACKETS), self.polling.empty_text.clone()),
         ] {
             metrics_row = metrics_row.child(
                 div()
@@ -901,7 +822,7 @@ impl GpuiHost {
                             .text_size(px(40.0))
                             .line_height(px(48.0))
                             .text_color(rgb(palette.muted))
-                            .child("REPORT RATE"),
+                            .child(S::SECTION_TITLE),
                     )
                     .child(
                         div()
@@ -974,13 +895,13 @@ impl GpuiHost {
                                     .line_height(px(24.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(palette.text))
-                                    .child(self.text("回报率历史", "RATE HISTORY")),
+                                    .child(self.t(S::RATE_HISTORY)),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.0))
                                     .line_height(px(20.0))
-                                    .child(self.text("最近 3 秒", "LAST 3 SECONDS")),
+                                    .child(self.t(S::LAST_3_SECONDS)),
                             ),
                     )
                     .child(history::placeholder(self.polling.history_bounds.clone())),
@@ -998,7 +919,7 @@ impl GpuiHost {
             "polling-device",
             name.as_deref(),
             palette,
-            self.settings.english,
+            self.settings.locale,
             enabled,
             &anchor,
         )
@@ -1027,7 +948,7 @@ impl GpuiHost {
                         choice,
                         self.selected.first() == Some(&key),
                         palette,
-                        self.settings.english,
+                        self.settings.locale,
                     )
                     .border_0()
                     .on_click(cx.listener(move |host, _, _, cx| {
@@ -1038,15 +959,12 @@ impl GpuiHost {
                 );
             }
             if choices.is_empty() {
-                menu = menu.child(self.text(
-                    "请连接并移动鼠标以确认设备。",
-                    "Connect and move a mouse to identify it.",
-                ));
+                menu = menu.child(self.t(S::CONNECT_MOVE_HINT));
             }
             selector = selector.child(gpui::deferred(menu).with_priority(1));
         }
         let primary_text = if locked {
-            self.text("正在测试", "TESTING")
+            self.t(S::TESTING)
         } else if has_session
             && matches!(
                 self.polling.status,
@@ -1056,11 +974,11 @@ impl GpuiHost {
                     | Status::NeedDevice
             )
         {
-            self.text("重新测试", "START NEW TEST")
+            self.t(S::START_NEW_TEST)
         } else if has_session && self.polling.session_device == self.selected.first().copied() {
-            self.text("继续测试", "RESUME TEST")
+            self.t(S::RESUME_TEST)
         } else {
-            self.text("开始测试", "START TEST")
+            self.t(S::START_TEST)
         };
         let actions = div()
             .mt(px(32.0))
@@ -1073,7 +991,7 @@ impl GpuiHost {
                     "polling-primary",
                     primary_text,
                     palette,
-                    self.settings.english,
+                    self.settings.locale,
                     true,
                     enabled && !self.selected.is_empty(),
                 )
@@ -1101,11 +1019,7 @@ impl GpuiHost {
                     .child(notes),
             )
             .when_some(
-                localized_ui_error(
-                    &self.control_error,
-                    &self.backend_error,
-                    self.settings.english,
-                ),
+                localized_ui_error(&self.control_error, &self.backend_error, self.locale()),
                 |actions, error| {
                     actions.child(
                         div()
@@ -1145,7 +1059,7 @@ impl GpuiHost {
                                     .text_color(rgb(palette.accent))
                                     .child("+"),
                             )
-                            .child(self.text("重新扫描", "Scan devices"))
+                            .child(self.t(S::SCAN_DEVICES))
                             .on_click(cx.listener(|host, _, _, cx| {
                                 host.refresh_polling_devices();
                                 cx.notify();
@@ -1182,7 +1096,7 @@ impl GpuiHost {
                                     .text_color(rgb(palette.accent))
                                     .child("−"),
                             )
-                            .child(self.text("结束并清空", "End & clear"))
+                            .child(self.t(S::END_CLEAR))
                             .on_click(cx.listener(|host, _, _, cx| {
                                 host.polling_end();
                                 cx.notify();
@@ -1206,7 +1120,7 @@ impl GpuiHost {
                         div()
                             .text_size(px(typography.micro))
                             .text_color(rgb(palette.muted))
-                            .child(self.text("暂停快捷键", "PAUSE SHORTCUT")),
+                            .child(self.t(S::PAUSE_SHORTCUT)),
                     )
                     .child(
                         div()
@@ -1223,12 +1137,8 @@ impl GpuiHost {
                                     .font_family(design::DISPLAY_FONT)
                                     .child("Esc"),
                             )
-                            .child(
-                                div()
-                                    .text_color(rgb(palette.muted))
-                                    .child(self.text("或", "or")),
-                            )
-                            .child(self.text("鼠标右键", "right-click")),
+                            .child(div().text_color(rgb(palette.muted)).child(self.t(S::OR)))
+                            .child(self.t(S::RIGHT_CLICK)),
                     ),
             );
         let rail = div()
@@ -1246,7 +1156,7 @@ impl GpuiHost {
                     .line_height(px(32.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .mb(px(28.0))
-                    .child(self.text("测试设置", "TEST SETUP")),
+                    .child(self.t(S::TEST_SETUP)),
             )
             .child(
                 div()
@@ -1254,7 +1164,7 @@ impl GpuiHost {
                     .line_height(px(20.0))
                     .text_color(rgb(palette.muted))
                     .mb(px(10.0))
-                    .child(self.text("目标设备", "TARGET DEVICE")),
+                    .child(self.t(S::TARGET_DEVICE)),
             )
             .child(div().relative().flex_shrink_0().child(selector))
             .child(
@@ -1265,10 +1175,7 @@ impl GpuiHost {
                     .text_size(px(14.0))
                     .line_height(px(22.0))
                     .text_color(rgb(palette.muted))
-                    .child(self.text(
-                        "仅统计非零位移的鼠标报告。",
-                        "Measures reports with non-zero mouse movement.",
-                    )),
+                    .child(self.t(S::REPORTS_WITH_MOVEMENT)),
             )
             .child(actions)
             .child(div().flex_1().min_h(px(24.0)))

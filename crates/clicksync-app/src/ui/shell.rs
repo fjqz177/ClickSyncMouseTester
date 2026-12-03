@@ -1,4 +1,6 @@
 //! Startup carrier, native window chrome, and the main-window handoff.
+use crate::i18n::strings::shared as S;
+
 use super::*;
 use gpui::private::anyhow::{anyhow, bail};
 use gpui::{App, Div, FocusHandle, Stateful, WindowHandle};
@@ -311,7 +313,7 @@ fn open_startup_with(
             let (runtime, error) = runtime::AppRuntime::from_services(services);
             let mut settings = runtime.borrow().settings.clone();
             if shell.preference_edits[0] {
-                settings.english = shell.settings.english;
+                settings.locale = shell.settings.locale;
             }
             if shell.preference_edits[1] {
                 settings.dark = shell.settings.dark;
@@ -514,7 +516,7 @@ impl StartupShell {
                 if self.menu.accepts_input() =>
             {
                 if matches!(action, navigation::Action::Language) {
-                    self.settings.english = !self.settings.english;
+                    self.settings.locale = self.settings.locale.toggled();
                     self.preference_edits[0] = true;
                 } else {
                     self.settings.dark = !self.settings.dark;
@@ -589,13 +591,13 @@ impl Render for StartupShell {
                 cx,
             ))
             .when(self.runtime.is_none(), |element| {
-                element.child(div().absolute().bottom(px(20.0)).left(px(24.0)).child(
-                    if settings.english {
-                        "Preparing devices…"
-                    } else {
-                        "正在准备设备…"
-                    },
-                ))
+                element.child(
+                    div()
+                        .absolute()
+                        .bottom(px(20.0))
+                        .left(px(24.0))
+                        .child(settings.locale.of(S::PREPARING_DEVICES)),
+                )
             })
             .when_some(self.error.clone(), |element, error| element.child(error))
     }
@@ -665,7 +667,7 @@ pub(super) fn frame(
                 .px(px(18.0))
                 .window_control_area(gpui::WindowControlArea::Drag)
                 .child(div().w(px(10.0)).h(px(10.0)).bg(rgb(palette.accent)))
-                .child(host.page.label(host.settings.english))
+                .child(host.t(host.page.label()))
                 .child(
                     div()
                         .flex()
@@ -707,15 +709,15 @@ pub(super) fn frame(
         .child(
             button(
                 "header-language",
-                if host.settings.english {
-                    "EN / 简中"
+                if host.settings.locale == Locale::En {
+                    S::LANGUAGE_WHILE_ENGLISH
                 } else {
-                    "简中 / EN"
+                    S::LANGUAGE_WHILE_CHINESE
                 },
                 105.0,
             )
             .on_click(cx.listener(|host, _, _, cx| {
-                host.settings.english = !host.settings.english;
+                host.settings.locale = host.settings.locale.toggled();
                 host.save_settings();
                 cx.notify();
             })),
@@ -724,9 +726,9 @@ pub(super) fn frame(
             button(
                 "header-theme",
                 if host.settings.dark {
-                    host.text("深色 / 浅色", "DARK / LIGHT")
+                    host.t(S::DARK_LIGHT)
                 } else {
-                    host.text("浅色 / 深色", "LIGHT / DARK")
+                    host.t(S::LIGHT_DARK)
                 },
                 132.0,
             )

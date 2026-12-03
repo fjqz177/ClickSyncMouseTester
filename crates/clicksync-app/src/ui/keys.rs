@@ -1,3 +1,5 @@
+use crate::i18n::strings::keys as S;
+
 use super::*;
 use clicksync_chart::analysis::keys::TimingStatistics;
 use gpui::{Div, FontWeight, SharedString, Stateful};
@@ -382,17 +384,12 @@ impl GpuiHost {
     }
     fn key_status(&self) -> &'static str {
         match self.keys_ui.status {
-            KeyStatus::Idle => self.text("选择一个键，开始检测", "Choose a key to begin"),
-            KeyStatus::Picking => self.text(
-                "按下键盘上的任意键 · Esc 取消",
-                "Press any key · Esc to cancel",
-            ),
-            KeyStatus::Cancelled | KeyStatus::Exited => {
-                self.text("已取消选键", "Selection cancelled")
-            }
-            KeyStatus::Selected => self.text("已就绪，按键即可测试", "Ready to test"),
-            KeyStatus::Down => self.text("正在按住", "Held down"),
-            KeyStatus::Up => self.text("已抬起", "Released"),
+            KeyStatus::Idle => self.t(S::CHOOSE_A_KEY_TO_BEGIN),
+            KeyStatus::Picking => self.t(S::PRESS_ANY_KEY_ESC_TO_CANCEL),
+            KeyStatus::Cancelled | KeyStatus::Exited => self.t(S::SELECTION_CANCELLED),
+            KeyStatus::Selected => self.t(S::READY_TO_TEST),
+            KeyStatus::Down => self.t(S::HELD_DOWN),
+            KeyStatus::Up => self.t(S::RELEASED),
         }
     }
 
@@ -412,12 +409,12 @@ impl GpuiHost {
             .gap(px(12.0))
             .h(px(if compact { 320.0 } else { 352.0 }))
             .flex_shrink_0();
-        for (index, chinese, english_name) in [
-            (0, "左键", "Left"),
-            (1, "中键", "Middle"),
-            (2, "右键", "Right"),
-            (3, "前进", "Forward"),
-            (4, "后退", "Back"),
+        for (index, caption) in [
+            (0, S::BUTTON_LEFT),
+            (1, S::BUTTON_MIDDLE),
+            (2, S::BUTTON_RIGHT),
+            (3, S::BUTTON_FORWARD),
+            (4, S::BUTTON_BACK),
         ] {
             let stats = &self.keys.buttons[index];
             let pressed = stats.is_pressed;
@@ -451,14 +448,14 @@ impl GpuiHost {
                             .items_center()
                             .justify_between()
                             .child(
-                                label(self.text(chinese, english_name), palette.text, 15.0)
+                                label(self.t(caption), palette.text, 15.0)
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(label(
                                 if pressed {
-                                    self.text("按下", "Down")
+                                    self.t(S::DOWN)
                                 } else {
-                                    self.text("抬起", "Up")
+                                    self.t(S::UP)
                                 },
                                 if pressed {
                                     palette.accent
@@ -480,11 +477,7 @@ impl GpuiHost {
                                 if double { palette.accent } else { palette.text },
                                 if compact { 36.0 } else { 42.0 },
                             ))
-                            .child(label(
-                                self.text("双击次数", "Double clicks"),
-                                palette.muted,
-                                12.0,
-                            )),
+                            .child(label(self.t(S::DOUBLE_CLICKS), palette.muted, 12.0)),
                     )
                     .child(
                         div()
@@ -495,13 +488,13 @@ impl GpuiHost {
                             .border_b_1()
                             .border_color(rgb(palette.hairline))
                             .child(metric_row(
-                                self.text("按下计数", "Down count"),
+                                self.t(S::DOWN_COUNT),
                                 stats.down_count.to_string(),
                                 palette,
                                 15.0,
                             ))
                             .child(metric_row(
-                                self.text("抬起计数", "Up count"),
+                                self.t(S::UP_COUNT),
                                 stats.up_count.to_string(),
                                 palette,
                                 15.0,
@@ -535,21 +528,10 @@ impl GpuiHost {
                     .flex_col()
                     .gap(px(4.0))
                     .child(
-                        label(
-                            self.text("鼠标双击阈值", "Mouse double-click threshold"),
-                            palette.text,
-                            14.0,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
+                        label(self.t(S::MOUSE_DOUBLE_CLICK_THRESHOLD), palette.text, 14.0)
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(label(
-                        self.text(
-                            "建议 60–120 ms，数值越小，判定越严格。",
-                            "Recommended: 60–120 ms. Lower is stricter.",
-                        ),
-                        palette.muted,
-                        12.0,
-                    )),
+                    .child(label(self.t(S::THRESHOLD_HINT), palette.muted, 12.0)),
             )
             .child(
                 div()
@@ -576,12 +558,12 @@ impl GpuiHost {
             .flex_col()
             .gap(px(8.0))
             .child(
-                label(self.text("滚轮", "Scroll wheel"), palette.text, 14.0)
+                label(self.t(S::SCROLL_WHEEL), palette.text, 14.0)
                     .font_weight(FontWeight::SEMIBOLD),
             );
-        for (index, arrow, count, chinese, english_name) in [
-            (0, "↑", self.keys.wheel_up, "上滚", "Scroll up"),
-            (1, "↓", self.keys.wheel_down, "下滚", "Scroll down"),
+        for (index, arrow, count, caption) in [
+            (0, "↑", self.keys.wheel_up, S::WHEEL_UP),
+            (1, "↓", self.keys.wheel_down, S::WHEEL_DOWN),
         ] {
             let pulse = self.keys_ui.wheel_active(index, now);
             let (impulse, moving) = self.keys_ui.wheel_feedback(index, now);
@@ -651,7 +633,7 @@ impl GpuiHost {
                             ),
                     )
                     .child(
-                        label(self.text(chinese, english_name), palette.muted, 12.0)
+                        label(self.t(caption), palette.muted, 12.0)
                             .relative()
                             .left(px(8.0)),
                     ),
@@ -680,18 +662,10 @@ impl GpuiHost {
         let double = self.keys_ui.double_active(5, now);
         let mut counts = div().grid().grid_cols(3).gap(px(20.0));
         for (name, count, highlight) in [
+            (self.t(S::PRESSES), self.keys.custom.down_count, false),
+            (self.t(S::RELEASES), self.keys.custom.up_count, false),
             (
-                self.text("按下次数", "Presses"),
-                self.keys.custom.down_count,
-                false,
-            ),
-            (
-                self.text("抬起次数", "Releases"),
-                self.keys.custom.up_count,
-                false,
-            ),
-            (
-                self.text("双击次数", "Double clicks"),
+                self.t(S::DOUBLE_CLICKS),
                 self.keys.custom.double_click_count,
                 double,
             ),
@@ -718,11 +692,11 @@ impl GpuiHost {
         }
         let key_editor = self.key_threshold(5, cx);
         let key_name = if self.keys.picking {
-            self.text("请按键", "Press a key").to_owned()
+            self.t(S::PRESS_A_KEY).to_owned()
         } else if self.keys.selected.is_some() {
             self.keys_ui.name.clone()
         } else {
-            self.text("未选择", "No key selected").to_owned()
+            self.t(S::NO_KEY_SELECTED).to_owned()
         };
         let key_size = if key_name.chars().count() > 14 {
             17.0
@@ -750,13 +724,9 @@ impl GpuiHost {
                     .justify_between()
                     .gap(px(14.0))
                     .child(
-                        label(
-                            self.text("自定义键位检测", "Custom key detection"),
-                            palette.text,
-                            16.0,
-                        )
-                        .text_center()
-                        .font_weight(FontWeight::SEMIBOLD),
+                        label(self.t(S::CUSTOM_KEY_DETECTION), palette.text, 16.0)
+                            .text_center()
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
                         div()
@@ -821,7 +791,7 @@ impl GpuiHost {
                             .items_center()
                             .gap(px(10.0))
                             .child(label(
-                                self.text("双击阈值", "Double-click threshold"),
+                                self.t(S::DOUBLE_CLICK_THRESHOLD),
                                 palette.muted,
                                 12.0,
                             ))
@@ -887,11 +857,7 @@ impl GpuiHost {
             )
             .when(self.input_dropped > 0, |element| {
                 element.child(label(
-                    format!(
-                        "{}: {}",
-                        self.text("输入溢出", "Input overflow"),
-                        self.input_dropped
-                    ),
+                    format!("{}: {}", self.t(S::INPUT_OVERFLOW), self.input_dropped),
                     palette.accent,
                     12.0,
                 ))
@@ -927,18 +893,18 @@ impl GpuiHost {
         let primary = index == 1 && !self.keys.picking;
         let pressed = self.keys_ui.actions[index].target != 0.0;
         let (id, title) = match index {
-            0 => ("reset-keys", self.text("重置统计", "Reset statistics")),
+            0 => ("reset-keys", self.t(S::RESET_STATISTICS)),
             1 => (
                 "pick-key",
                 if self.keys.picking {
-                    self.text("取消选键", "Cancel")
+                    self.t(S::CANCEL)
                 } else if self.keys.selected.is_some() {
-                    self.text("更换按键", "Change key")
+                    self.t(S::CHANGE_KEY)
                 } else {
-                    self.text("选择按键", "Choose key")
+                    self.t(S::CHOOSE_KEY)
                 },
             ),
-            _ => ("reset-custom", self.text("清除按键", "Clear key")),
+            _ => ("reset-custom", self.t(S::CLEAR_KEY)),
         };
         // The outer hit target stays still while its surface compresses.
         div()
@@ -1064,14 +1030,14 @@ impl GpuiHost {
         let stats = &self.keys.custom;
         let (title, current, minimum, average) = if down_down {
             (
-                self.text("连按间隔", "Press interval"),
+                self.t(S::PRESS_INTERVAL),
                 stats.current_down_down_ms,
                 stats.minimum_down_down_ms,
                 stats.average_down_down_ms(),
             )
         } else {
             (
-                self.text("按住时长", "Hold duration"),
+                self.t(S::HOLD_DURATION),
                 stats.current_down_up_ms,
                 stats.minimum_down_up_ms,
                 stats.average_down_up_ms(),
@@ -1095,18 +1061,15 @@ impl GpuiHost {
                     .gap_x(px(12.0))
                     .gap_y(px(3.0))
                     .children(
-                        [
-                            (self.text("最小", "Min"), minimum),
-                            (self.text("平均", "Avg"), average),
-                        ]
-                        .into_iter()
-                        .map(|(name, value)| {
-                            div()
-                                .flex()
-                                .gap(px(4.0))
-                                .child(label(name, palette.muted, 12.0).whitespace_nowrap())
-                                .child(number(milliseconds(value), palette.muted, 12.0))
-                        }),
+                        [(self.t(S::MIN), minimum), (self.t(S::AVG), average)]
+                            .into_iter()
+                            .map(|(name, value)| {
+                                div()
+                                    .flex()
+                                    .gap(px(4.0))
+                                    .child(label(name, palette.muted, 12.0).whitespace_nowrap())
+                                    .child(number(milliseconds(value), palette.muted, 12.0))
+                            }),
                     ),
             )
     }
@@ -1131,15 +1094,12 @@ impl GpuiHost {
             )
         };
         let title = if down_down {
-            self.text("连按间隔", "Press interval")
+            self.t(S::PRESS_INTERVAL)
         } else {
-            self.text("按住时长", "Hold duration")
+            self.t(S::HOLD_DURATION)
         };
         let mut footer = div().flex().flex_col().gap(px(2.0));
-        for (name, value) in [
-            (self.text("最小", "Min"), minimum),
-            (self.text("平均", "Avg"), average),
-        ] {
+        for (name, value) in [(self.t(S::MIN), minimum), (self.t(S::AVG), average)] {
             footer = footer.child(
                 div()
                     .flex()

@@ -1,3 +1,5 @@
+use crate::i18n::strings::performance as S;
+
 use super::*;
 use std::cell::Cell;
 
@@ -70,10 +72,9 @@ impl Render for Plot {
             views,
             (self.slot == 0).then(|| host.outcome.clone()),
             host.settings.dark,
-            host.settings.english,
+            host.settings.locale,
             move |request, window, cx| {
-                let changed =
-                    request.is_some_and(|id| presented.replace(Some(id)) != Some(id));
+                let changed = request.is_some_and(|id| presented.replace(Some(id)) != Some(id));
                 if main_plot && let Some(host) = gap_host.upgrade() {
                     let host = host.read(cx);
                     if let Some(frame) = &host.workspace.interaction
@@ -131,20 +132,23 @@ impl Render for Plot {
                             .items_center()
                             .gap(px(12.0))
                             .child(
-                                div().text_size(px(22.0)).text_color(rgb(palette.text))
+                                div()
+                                    .text_size(px(22.0))
+                                    .text_color(rgb(palette.text))
                                     .child(if host.lock.locked() {
-                                        host.text("等待鼠标移动", "Waiting for movement")
+                                        host.t(S::WAITING_FOR_MOVEMENT)
                                     } else {
-                                        host.text("准备记录轨迹", "Ready to capture")
+                                        host.t(S::READY_TO_CAPTURE)
                                     }),
                             )
                             .child(
-                                div().text_size(px(14.0)).text_color(rgb(palette.muted))
+                                div()
+                                    .text_size(px(14.0))
+                                    .text_color(rgb(palette.muted))
                                     .child(if host.lock.locked() {
-                                        host.text("移动鼠标即可显示真实采样点", "Move the mouse to show captured samples")
+                                        host.t(S::MOVE_MOUSE_SHOW)
                                     } else {
-                                        host.text("点击画布任意位置或按 S 从中心开始，移动鼠标绘制采样点",
-                                            "Click the canvas or press S to start at the center, then move to draw samples")
+                                        host.t(S::CLICK_CANVAS_PRESS)
                                     }),
                             ),
                     ),
@@ -159,7 +163,7 @@ struct Readout {
     text: String,
     ink: u32,
     dark: bool,
-    english: bool,
+    locale: Locale,
 }
 
 // The placeholder and cached readout share geometry; changing numbers never reflows the plots.
@@ -173,9 +177,10 @@ fn summary_layout() -> gpui::Div {
         .gap_y(px(4.0))
 }
 
-fn summary_group(english: bool) -> gpui::Div {
+/// Fixed to the widest locale so switching languages never reflows the strip.
+fn summary_group() -> gpui::Div {
     div()
-        .w(px(if english { 368.0 } else { 340.0 }))
+        .w(px(368.0))
         .h(px(28.0))
         .flex_shrink_0()
         .flex()
@@ -191,7 +196,7 @@ impl Render for Readout {
             .overflow_hidden()
             .text_size(px(13.0));
         for group in self.text.split('\n').filter(|group| !group.is_empty()) {
-            let mut row = summary_group(self.english);
+            let mut row = summary_group();
             for field in group.split('\t') {
                 let mut cell = div().flex().items_center().gap(px(5.0)).flex_shrink_0();
                 if let Some((label, value)) = field.split_once(':') {
@@ -275,13 +280,8 @@ impl Render for Inspection {
             .items_center()
             .justify_end()
             .gap(px(16.0));
-        for (label, value) in fields {
-            let width = match label {
-                "Dataset" | "数据组" => 44.0,
-                "Report" | "报告序号" | "Samples" | "样本数" | "Share" | "占比" => 88.0,
-                "数值区间" => 184.0,
-                _ => 156.0,
-            };
+        for (field, value) in fields {
+            let width = field.width();
             row = row.child(
                 div()
                     .w(px(width))
@@ -293,7 +293,7 @@ impl Render for Inspection {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(palette.muted))
-                            .child(label),
+                            .child(field.text(host.locale())),
                     )
                     .child(
                         div()
@@ -612,7 +612,7 @@ impl GpuiHost {
                 summary.text = text;
                 summary.ink = design::Palette::for_theme(self.settings.dark).muted;
                 summary.dark = self.settings.dark;
-                summary.english = self.settings.english;
+                summary.locale = self.settings.locale;
             });
         }
     }
@@ -632,7 +632,7 @@ impl GpuiHost {
             .flex_1()
             .min_w_0()
             .relative()
-            .children((0..groups).map(|_| summary_group(self.settings.english)))
+            .children((0..groups).map(|_| summary_group()))
             .child(
                 canvas(move |actual, _, _| bounds.set(actual), |_, _, _, _| {})
                     .absolute()

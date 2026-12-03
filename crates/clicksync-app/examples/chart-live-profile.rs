@@ -144,7 +144,7 @@ fn main() -> Result<(), String> {
         let completion_ms = start.elapsed().as_secs_f64() * 1000.0;
         let preview = trajectory.get_or_insert_with(|| {
             let mut view = clicksync_app::chart_view::ChartView::new(results[0].clone()).unwrap();
-            view.set_theme(false, false);
+            view.set_theme(false, clicksync_app::i18n::Locale::Zh);
             view.enable_trajectory();
             // Reapplying the same result preserves its viewport; seed a valid first fit.
             let mut viewport = results[0].workspace_viewport(1).unwrap();

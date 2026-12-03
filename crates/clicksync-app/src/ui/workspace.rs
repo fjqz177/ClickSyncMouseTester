@@ -1,3 +1,6 @@
+use crate::i18n::strings::performance as S;
+use crate::i18n::strings::{errors, shared};
+
 use super::*;
 use crate::chart::{ChartRequest, ChartResult, ViewMode};
 use clicksync_chart::gpu::ResourceLimits;
@@ -48,7 +51,7 @@ pub(super) struct Workspace {
     pub monitor_menu: bool,
     pub device_side: usize,
     pub dual: bool,
-    pub admission: Option<String>,
+    pub admission: Option<Issue>,
     pub suspended: bool,
     pub submitted: [u64; 4],
     pub completed: [u64; 4],
@@ -68,7 +71,7 @@ pub(super) struct Workspace {
         std::collections::HashMap<(usize, bool), clicksync_chart::gpu::Viewport>,
     pub detail_editors: Vec<gpui::Entity<editor::TextInput>>,
     pub detail_editor_context: Option<detail::RangeEditorContext>,
-    pub range_error: Option<String>,
+    pub range_error: Option<Issue>,
     pub groups: Vec<crate::product::performance_analysis::Group>,
     pub staged_group: Option<crate::product::performance_analysis::Group>,
     pub next_group_key: u32,
@@ -312,13 +315,7 @@ impl GpuiHost {
         } else if self.settings.monitor_metrics.len() < MAX_MONITORS {
             self.settings.monitor_metrics.push(metric);
         } else {
-            self.workspace.admission = Some(
-                self.text(
-                    "当前窗口与共享图形预算最多同时监看三图。请先移除一图。",
-                    "The window and shared graphics budget admit three monitors. Remove one first.",
-                )
-                .into(),
-            );
+            self.workspace.admission = Some(Issue::Prose(S::WINDOW_SHARED_GRAPHICS));
             return;
         }
         self.workspace.admission = None;
@@ -510,10 +507,7 @@ impl GpuiHost {
         }
         self.workspace.suspended = false;
         if self.settings.monitor_metrics.len() > MAX_MONITORS {
-            self.workspace.admission = Some(self.text(
-                "保存的监看选择超过三图准入上限，请调整监看选择。",
-                "The saved monitor selection exceeds the three-chart limit. Adjust the selection.",
-            ).into());
+            self.workspace.admission = Some(Issue::Prose(S::SAVED_MONITOR_SELECTION));
         }
         let count = (1 + self.settings.monitor_metrics.len().min(MAX_MONITORS))
             * prefix.datasets.len().max(1);
@@ -598,7 +592,7 @@ impl GpuiHost {
                     answer
                 };
                 if let Err(error) = answer {
-                    self.control_error = Some(error);
+                    self.control_error = Some(Issue::Diagnostic(error));
                     dirty = true;
                 } else {
                     self.workspace.targets[slot] = Some(request.clone());
@@ -653,7 +647,7 @@ impl GpuiHost {
                         for side in 0..result.datasets.len() {
                             if let Some(view) = views.get(side) {
                                 if let Err(error) = view.borrow_mut().set_result(result.clone()) {
-                                    self.control_error = Some(error);
+                                    self.control_error = Some(Issue::Diagnostic(error));
                                 }
                             } else {
                                 match new_view(result.clone(), side, slot, &self.settings) {
@@ -673,7 +667,9 @@ impl GpuiHost {
                                         }
                                         views.push(view);
                                     }
-                                    Err(error) => self.control_error = Some(error),
+                                    Err(error) => {
+                                        self.control_error = Some(Issue::Diagnostic(error))
+                                    }
                                 }
                             }
                         }
@@ -688,7 +684,7 @@ impl GpuiHost {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.control_error = Some(error);
+                    self.control_error = Some(Issue::Diagnostic(error));
                     dirty = true;
                 }
             }
@@ -742,9 +738,9 @@ impl GpuiHost {
                     result.datasets.len(),
                     self.settings.monitor_metrics.len(),
                 ));
-                view.set_theme(self.settings.dark, self.settings.english);
+                view.set_theme(self.settings.dark, self.settings.locale);
                 if let Err(error) = view.set_result(result.clone()) {
-                    self.control_error = Some(error);
+                    self.control_error = Some(Issue::Diagnostic(error));
                 }
             } else {
                 match new_view(result.clone(), side, 0, &self.settings) {
@@ -756,7 +752,7 @@ impl GpuiHost {
                         }
                         *view = Some(chart);
                     }
-                    Err(error) => self.control_error = Some(error),
+                    Err(error) => self.control_error = Some(Issue::Diagnostic(error)),
                 }
             }
         }
@@ -774,12 +770,12 @@ impl GpuiHost {
                     self.settings.monitor_metrics.len(),
                 ));
                 if let Err(error) = view.set_result(result.clone()) {
-                    self.control_error = Some(error);
+                    self.control_error = Some(Issue::Diagnostic(error));
                 }
             } else {
                 match new_view(result, 2, 0, &self.settings) {
                     Ok(view) => self.workspace.extra_views.push(view),
-                    Err(error) => self.control_error = Some(error),
+                    Err(error) => self.control_error = Some(Issue::Diagnostic(error)),
                 }
             }
         } else {
@@ -795,7 +791,7 @@ impl GpuiHost {
                 .chain(&self.workspace.extra_views)
             {
                 if let Err(error) = view.borrow_mut().start_trajectory(viewport) {
-                    self.control_error = Some(error);
+                    self.control_error = Some(Issue::Diagnostic(error));
                 }
             }
             self.workspace.capture_viewport = None;
@@ -850,8 +846,7 @@ impl GpuiHost {
                 (0..count).collect()
             });
         let mut actions = div().flex().items_center().gap(px(8.0));
-        for (action, chinese, english) in [("stop", "结束", "End"), ("reset", "重置", "Reset")]
-        {
+        for (action, caption) in [("stop", shared::END), ("reset", S::ACTION_RESET)] {
             let enabled = !pending
                 && match action {
                     "stop" => matches!(
@@ -870,7 +865,7 @@ impl GpuiHost {
             actions = actions.child(
                 compact_button_with_hover(
                     action,
-                    self.text(chinese, english),
+                    self.t(caption),
                     palette,
                     false,
                     enabled,
@@ -910,9 +905,9 @@ impl GpuiHost {
                     compact_button(
                         action,
                         if locked {
-                            self.text("暂停 · S", "Pause · S")
+                            self.t(S::PAUSE_S)
                         } else {
-                            self.text("继续 · S", "Resume · S")
+                            self.t(S::RESUME_S)
                         },
                         palette,
                         false,
@@ -938,9 +933,9 @@ impl GpuiHost {
         let back = compact_button(
             "chart-back",
             if detail {
-                self.text("← 总览", "← Overview")
+                self.t(S::OVERVIEW)
             } else {
-                self.text("← 设备配置", "← Setup")
+                self.t(S::SETUP)
             },
             palette,
             true,
@@ -962,12 +957,12 @@ impl GpuiHost {
         let mut monitor_choices = div().flex().flex_col().gap(px(2.0));
         if self.workspace.monitor_menu {
             for index in catalog() {
-                let (_, chinese, english) = METRICS[index];
+                let (_, label) = METRICS[index];
                 let selected = self.settings.monitor_metrics.contains(&index);
                 monitor_choices = monitor_choices.child(
                     toggle_row(
                         format!("monitor-option-{index}"),
-                        self.text(chinese, english),
+                        self.t(label),
                         palette,
                         selected,
                         configurable,
@@ -990,7 +985,7 @@ impl GpuiHost {
             .child(
                 compact_button(
                     "workspace-analysis",
-                    self.text("查看指标 ▾", "Explore metrics ▾"),
+                    self.t(S::EXPLORE_METRICS),
                     palette,
                     false,
                     configurable && self.workspace.analysis.is_some(),
@@ -1019,7 +1014,7 @@ impl GpuiHost {
             .child(
                 compact_button(
                     "workspace-data",
-                    self.text("数据导入与导出 ▾", "Import & export ▾"),
+                    self.t(S::IMPORT_EXPORT),
                     palette,
                     false,
                     configurable,
@@ -1048,7 +1043,7 @@ impl GpuiHost {
                         "workspace-monitors",
                         format!(
                             "{} {} / 3 ▾",
-                            self.text("实时图表", "Live charts"),
+                            self.t(S::LIVE_CHARTS),
                             self.settings.monitor_metrics.len()
                         ),
                         palette,
@@ -1098,21 +1093,24 @@ impl GpuiHost {
                                             .py(px(6.0))
                                             .text_size(px(12.0))
                                             .text_color(rgb(palette.muted))
-                                            .child(self.text(
-                                                "选择侧栏图表，最多 3 项",
-                                                "Choose up to 3 sidebar charts",
-                                            )),
+                                            .child(self.t(S::CHOOSE_UP_TO_3_SIDEBAR_CHARTS)),
                                     )
-                                    .when_some(self.workspace.admission.clone(), |row, message| {
-                                        row.child(
-                                            div()
-                                                .px(px(8.0))
-                                                .py(px(6.0))
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(palette.accent_hover))
-                                                .child(message),
-                                        )
-                                    })
+                                    .when_some(
+                                        self.workspace
+                                            .admission
+                                            .as_ref()
+                                            .map(|issue| issue.text(self.locale())),
+                                        |row, message| {
+                                            row.child(
+                                                div()
+                                                    .px(px(8.0))
+                                                    .py(px(6.0))
+                                                    .text_size(px(12.0))
+                                                    .text_color(rgb(palette.accent_hover))
+                                                    .child(message),
+                                            )
+                                        },
+                                    )
                                     .child(monitor_choices),
                             )
                             .with_priority(2),
@@ -1138,7 +1136,7 @@ impl GpuiHost {
                 .copied()
                 .enumerate()
             {
-                let (_, chinese, english) = METRICS[metric];
+                let (_, label) = METRICS[metric];
                 let unit = metric_unit(metric);
                 let views = self.visible_views(self.workspace.monitors[index].iter().cloned());
                 let ready = views
@@ -1184,7 +1182,7 @@ impl GpuiHost {
                                 div()
                                     .text_size(px(14.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(self.text(chinese, english)),
+                                    .child(self.t(label)),
                             )
                             .child(
                                 div()
@@ -1196,15 +1194,14 @@ impl GpuiHost {
                     )
                     .child(
                         div()
-                            .w(px(if self.settings.english { 54.0 } else { 36.0 }))
                             .flex_shrink_0()
                             .whitespace_nowrap()
                             .text_size(px(12.0))
                             .text_color(rgb(palette.muted))
                             .child(if phase == crate::backend::CapturePhase::Collecting {
-                                self.text("实时", "Live")
+                                self.t(S::LIVE)
                             } else if ready < target {
-                                self.text("更新中", "Updating")
+                                self.t(S::UPDATING)
                             } else {
                                 ""
                             }),
@@ -1235,7 +1232,7 @@ impl GpuiHost {
                 let mut plot_actions = div().flex().items_center().gap(px(2.0)).child(
                     compact_button(
                         format!("monitor-fit-{metric}"),
-                        self.text("全局视图", "Global view"),
+                        self.t(shared::GLOBAL_VIEW),
                         palette,
                         false,
                         can_fit,
@@ -1264,7 +1261,7 @@ impl GpuiHost {
                     plot_actions = plot_actions.child(
                         compact_button(
                             format!("monitor-focus-{metric}"),
-                            self.text("主体视图", "Focus view"),
+                            self.t(shared::FOCUS_VIEW),
                             palette,
                             false,
                             can_fit,
@@ -1441,7 +1438,7 @@ impl GpuiHost {
                                         })
                                         .text_size(px(18.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .child(self.text("移动轨迹", "Trajectory"))
+                                        .child(self.t(S::TRAJECTORY))
                                         .on_click(cx.listener(move |host, _, _, cx| {
                                             if can_open_detail {
                                                 host.open_plot_detail(11, false);
@@ -1454,14 +1451,14 @@ impl GpuiHost {
                                         .font_family(design::DISPLAY_FONT)
                                         .text_size(px(12.0))
                                         .text_color(rgb(palette.muted))
-                                        .child("count"),
+                                        .child(self.t(shared::UNIT_COUNT)),
                                 ),
                         )
                         .child(self.workspace_summary_readout())
                         .child(
                             compact_button(
                                 "fit-trajectory",
-                                self.text("全局视图", "Global view"),
+                                self.t(shared::GLOBAL_VIEW),
                                 palette,
                                 false,
                                 configurable && self.analysis_chart().is_some(),
@@ -1627,7 +1624,7 @@ impl GpuiHost {
         let capture_status = self.workspace.preview_status.clone().or(capture_status);
         let capture_error = capture_status
             .as_ref()
-            .and_then(|status| capture_banner(status, self.settings.english));
+            .and_then(|status| capture_banner(status, self.locale()));
         let interrupted = capture_status.as_ref().is_some_and(capture_incomplete);
         let can_restart = interrupted
             && self
@@ -1654,11 +1651,11 @@ impl GpuiHost {
                     })),
             )
             .child(if pending {
-                self.text("处理中…", "Pending…").to_owned()
+                self.t(S::PENDING).to_owned()
             } else if interrupted {
-                self.text("记录已中断", "Recording interrupted").to_owned()
+                self.t(S::RECORDING_INTERRUPTED).to_owned()
             } else {
-                localized_state(&format!("{phase:?}"), self.settings.english).to_owned()
+                self.t(errors::phase(phase)).to_owned()
             })
             .when(
                 self.workspace
@@ -1671,7 +1668,7 @@ impl GpuiHost {
                     row.child(
                         div()
                             .text_color(rgb(0xb04758))
-                            .child(self.text("数据不完整", "Incomplete data")),
+                            .child(self.t(shared::INCOMPLETE_DATA)),
                     )
                 },
             )
@@ -1688,7 +1685,7 @@ impl GpuiHost {
                     row.child(
                         compact_button(
                             "adopt-final-prefix",
-                            self.text("查看最新结果", "View latest"),
+                            self.t(S::VIEW_LATEST),
                             palette,
                             false,
                             !locked && !pending,
@@ -1741,29 +1738,23 @@ impl GpuiHost {
                             .text_color(rgb(palette.muted))
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(
-                                (if self.file_busy {
-                                    self.text("正在处理文件…", "Processing file…")
-                                } else if let Some(message) = &self.file_message {
-                                    message.as_str()
-                                } else if locked {
-                                    self.text("右键或 Esc 暂停", "Right click or Esc to pause")
-                                } else if detail {
-                                    ""
-                                } else if self.imported.is_some() {
-                                    self.text("双击图表查看详情", "Double-click a chart to explore")
-                                } else if phase == crate::backend::CapturePhase::Paused {
-                                    self.text("拖动浏览 · 滚轮缩放", "Drag to pan · Scroll to zoom")
-                                } else if phase == crate::backend::CapturePhase::Stopped {
-                                    self.text(
-                                        "点击轨迹开始新记录",
-                                        "Click the trajectory to start a new capture",
-                                    )
-                                } else {
-                                    ""
-                                })
-                                .to_owned(),
-                            ),
+                            .child(if self.file_busy {
+                                self.t(S::PROCESSING_FILE).to_owned()
+                            } else if let Some(message) = &self.file_message {
+                                message.text(self.locale())
+                            } else if locked {
+                                self.t(S::RIGHT_CLICK_OR_ESC_TO_PAUSE).to_owned()
+                            } else if detail {
+                                String::new()
+                            } else if self.imported.is_some() {
+                                self.t(S::DOUBLE_CLICK_A_CHART_TO_EXPLORE).to_owned()
+                            } else if phase == crate::backend::CapturePhase::Paused {
+                                self.t(S::DRAG_TO_PAN_SCROLL_TO_ZOOM).to_owned()
+                            } else if phase == crate::backend::CapturePhase::Stopped {
+                                self.t(S::CLICK_TRAJECTORY_START).to_owned()
+                            } else {
+                                String::new()
+                            }),
                     )
                     .child(
                         div()
@@ -1806,7 +1797,7 @@ impl GpuiHost {
             .pb(px(8.0))
             .gap(px(6.0))
             .when_some(
-                localized_ui_error(&self.control_error, &None, self.settings.english),
+                localized_ui_error(&self.control_error, &None, self.locale()),
                 |row, message| {
                     row.child(
                         div()
@@ -1835,9 +1826,9 @@ impl GpuiHost {
                                 compact_button(
                                     "restart-interrupted-capture",
                                     if can_restart {
-                                        self.text("开始新记录 · S", "New recording · S")
+                                        self.t(S::NEW_RECORDING_S)
                                     } else {
-                                        self.text("选择设备", "Select device")
+                                        self.t(S::SELECT_DEVICE)
                                     },
                                     palette,
                                     false,
@@ -1908,9 +1899,9 @@ impl GpuiHost {
                         format!(
                             "{}\t{}:0\t{}:0.00 cm\t{}:—",
                             ["A", "B", "C"][side.min(2)],
-                            self.text("报告", "reports"),
-                            self.text("路径", "path"),
-                            self.text("速度", "speed"),
+                            self.t(S::REPORTS),
+                            self.t(S::PATH),
+                            self.t(S::SPEED),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -1942,11 +1933,11 @@ impl GpuiHost {
                         format!(
                             "{}\t{}:{}\t{}:{}\t{}:{}",
                             ["A", "B", "C"][side.min(2)],
-                            self.text("报告", "reports"),
+                            self.t(S::REPORTS),
                             snapshot.event_count(),
-                            self.text("路径", "path"),
+                            self.t(S::PATH),
                             path_cm,
-                            self.text("速度", "speed"),
+                            self.t(S::SPEED),
                             speed.map_or("—".into(), |v| format!("{v:.3} m/s"))
                         )
                     })
@@ -2145,7 +2136,7 @@ fn caption_button(
         )
 }
 
-fn capture_banner(status: &crate::backend::AppStatus, english: bool) -> Option<String> {
+fn capture_banner(status: &crate::backend::AppStatus, locale: Locale) -> Option<String> {
     let message = capture_status_error(status)?;
     if status.capture_fault == Some(crate::backend::CaptureFault::DeviceDisconnected) {
         let connected = !status.selected_device_keys.is_empty()
@@ -2153,21 +2144,19 @@ fn capture_banner(status: &crate::backend::AppStatus, english: bool) -> Option<S
                 .selected_device_keys
                 .iter()
                 .all(|key| status.devices.iter().any(|device| device.key == *key));
-        return Some(match (connected, english) {
-            (false, false) => "鼠标连接已中断，记录已停止。重新连接并选择设备后，开始新记录。",
-            (false, true) => "Mouse connection interrupted. Reconnect and select a device, then start a new recording.",
-            (true, false) => "鼠标已重新连接，上次记录仍不完整。开始新记录以继续。",
-            (true, true) => "Mouse reconnected. The previous recording is incomplete. Start a new recording to continue.",
-        }.to_owned());
+        let text = if connected {
+            errors::RECONNECTED_INCOMPLETE
+        } else {
+            errors::RECORDING_STOPPED
+        };
+        return Some(locale.of(text).to_owned());
     }
-    let message = localized_capture_error(message, english);
-    let title = match (capture_incomplete(status), english) {
-        (true, false) => "采集中断：",
-        (true, true) => "Capture interrupted:",
-        (false, false) => "采集提示：",
-        (false, true) => "Capture notice:",
+    let title = if capture_incomplete(status) {
+        errors::BANNER_INTERRUPTED
+    } else {
+        errors::BANNER_NOTICE
     };
-    Some(format!("{title} {message}"))
+    Some(format!("{} {}", locale.of(title), message.text(locale)))
 }
 
 fn legend(label: &'static str, color: u32, palette: design::Palette) -> gpui::Div {
@@ -2203,7 +2192,7 @@ fn new_view(
     if side > 0 {
         view.select_dataset(side)?;
     }
-    view.set_theme(settings.dark, settings.english);
+    view.set_theme(settings.dark, settings.locale);
     view.enable_trajectory();
     Ok(Rc::new(RefCell::new(view)))
 }
@@ -2212,7 +2201,7 @@ pub(super) fn chart_canvas(
     views: Vec<Rc<RefCell<ChartView>>>,
     outcome: Option<Arc<Mutex<WindowSmokeReport>>>,
     dark: bool,
-    english: bool,
+    locale: Locale,
     on_frame: impl Fn(Option<u64>, &mut Window, &mut gpui::App) + 'static,
     on_pan: impl Fn(Rc<RefCell<ChartView>>, &mut gpui::App) + 'static,
 ) -> gpui::Div {
@@ -2229,7 +2218,7 @@ pub(super) fn chart_canvas(
                 for (index, view) in prepare.iter().enumerate() {
                     let mut view = view.borrow_mut();
                     view.set_overlay(index > 0);
-                    view.set_theme(dark, english);
+                    view.set_theme(dark, locale);
                     if let Some(viewport) = viewport {
                         view.set_viewport(viewport, true);
                     }
@@ -2449,27 +2438,30 @@ mod capture_banner_tests {
             ..Default::default()
         };
         assert_eq!(
-            capture_banner(&status, true).as_deref(),
-            Some("Capture notice: device selection was rejected")
+            capture_banner(&status, Locale::En),
+            Some(format!(
+                "{} device selection was rejected",
+                Locale::En.of(errors::BANNER_NOTICE)
+            ))
         );
         assert!(
-            capture_banner(&status, false)
+            capture_banner(&status, Locale::Zh)
                 .unwrap()
-                .starts_with("采集提示：")
+                .starts_with(Locale::Zh.of(errors::BANNER_NOTICE))
         );
         let fault = crate::backend::AppStatus {
             complete: false,
             ..status
         };
         assert!(
-            capture_banner(&fault, true)
+            capture_banner(&fault, Locale::En)
                 .unwrap()
-                .starts_with("Capture interrupted:")
+                .starts_with(Locale::En.of(errors::BANNER_INTERRUPTED))
         );
         assert!(
-            capture_banner(&fault, false)
+            capture_banner(&fault, Locale::Zh)
                 .unwrap()
-                .starts_with("采集中断：")
+                .starts_with(Locale::Zh.of(errors::BANNER_INTERRUPTED))
         );
     }
 
@@ -2483,9 +2475,9 @@ mod capture_banner_tests {
             error: Some("changed backend diagnostic wording".into()),
             ..Default::default()
         };
-        for english in [false, true] {
-            let message = capture_banner(&status, english).unwrap();
-            assert!(message.contains(if english { "Reconnect" } else { "重新连接" }));
+        for locale in Locale::ALL {
+            let message = capture_banner(&status, locale).unwrap();
+            assert_eq!(message, locale.of(errors::RECORDING_STOPPED));
             assert!(!message.contains("selected input device disconnected"));
             assert!(!message.contains("changed backend diagnostic wording"));
         }
@@ -2495,20 +2487,15 @@ mod capture_banner_tests {
                 key: 1,
                 ..Default::default()
             });
-        for english in [false, true] {
-            let message = capture_banner(&status, english).unwrap();
-            assert!(message.contains(if english {
-                "reconnected"
-            } else {
-                "重新连接"
-            }));
-            assert!(message.contains(if english { "incomplete" } else { "不完整" }));
+        for locale in Locale::ALL {
+            let message = capture_banner(&status, locale).unwrap();
+            assert_eq!(message, locale.of(errors::RECONNECTED_INCOMPLETE));
         }
         assert!(!status.complete && capture_incomplete(&status));
         status.error = None;
         status.capture_fault = None;
         status.complete = true;
         status.phase = crate::backend::CapturePhase::Empty;
-        assert!(capture_banner(&status, false).is_none());
+        assert!(capture_banner(&status, Locale::Zh).is_none());
     }
 }

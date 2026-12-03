@@ -1,3 +1,4 @@
+use clicksync_app::i18n::Locale;
 use clicksync_app::{
     backend::{CapturePhase, SessionPrefix},
     chart::{ChartRequest, ChartResult, ChartWorker, ViewMode},
@@ -89,7 +90,7 @@ fn answer(worker: &ChartWorker, request: ChartRequest) -> Arc<ChartResult> {
 fn focus_is_default_for_all_time_metrics_and_keeps_raw_geometry_statistics_and_export() {
     let worker = ChartWorker::spawn();
     let prefix = input(2000, 0);
-    for (index, &(metric, _, _)) in METRICS.iter().enumerate() {
+    for (index, &(metric, _)) in METRICS.iter().enumerate() {
         let result = answer(&worker, request(prefix.clone(), index, index as u64 + 1));
         let global = result.full_workspace_viewport(1).unwrap();
         let focus = result.workspace_viewport(1).unwrap();
@@ -102,7 +103,7 @@ fn focus_is_default_for_all_time_metrics_and_keeps_raw_geometry_statistics_and_e
             "{metric:?}"
         );
         let mut view = ChartView::new(result.clone()).unwrap();
-        view.set_theme(false, false);
+        view.set_theme(false, Locale::Zh);
         assert_eq!(view.viewport(), focus, "{metric:?}");
         if matches!(index, 0 | 1 | 5 | 17) {
             assert!(
@@ -309,7 +310,7 @@ fn manual_view_survives_style_changes_but_not_new_source_or_analysis_range() {
     let mut target = request(input(2000, 0), 0, 1);
     let initial = answer(&worker, target.clone());
     let mut view = ChartView::new(initial).unwrap();
-    view.set_theme(false, false);
+    view.set_theme(false, Locale::Zh);
     view.fit_trajectory();
     let manual = view.viewport();
     target.id += 1;

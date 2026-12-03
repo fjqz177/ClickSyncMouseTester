@@ -1,4 +1,5 @@
 //! Shared theme, typography and embedded application resources.
+use crate::i18n::Locale;
 use gpui::{App, AssetSource, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb};
 use std::borrow::Cow;
 
@@ -122,25 +123,18 @@ pub struct Typography {
 }
 
 impl Typography {
-    pub fn for_language(english: bool) -> Self {
-        if english {
-            Self {
-                body: 13.0,
-                micro: 11.0,
-                primary: 13.5,
-                secondary: 13.0,
-                combo: 14.0,
-                mode: 11.0,
-            }
-        } else {
-            Self {
-                body: 14.0,
-                micro: 12.0,
-                primary: 14.0,
-                secondary: 14.0,
-                combo: 15.0,
-                mode: 11.5,
-            }
+    /// One type scale, inflated by the region's own glyph density. Keeping the
+    /// delta here is what stops each view from inventing its own per-language
+    /// size, weight and width exceptions.
+    pub fn for_locale(locale: Locale) -> Self {
+        let scale = locale.scale();
+        Self {
+            body: 13.0 * scale,
+            micro: 11.0 * scale,
+            primary: 13.5 * scale,
+            secondary: 13.0 * scale,
+            combo: 14.0 * scale,
+            mode: 11.0 * scale,
         }
     }
 }
@@ -243,11 +237,11 @@ pub fn button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     palette: Palette,
-    english: bool,
+    locale: Locale,
     primary: bool,
     enabled: bool,
 ) -> Stateful<Div> {
-    let typography = Typography::for_language(english);
+    let typography = Typography::for_locale(locale);
     div()
         .id(id.into())
         .flex()
@@ -264,15 +258,9 @@ pub fn button(
             typography.secondary
         }))
         .font_weight(if primary {
-            if english {
-                FontWeight::BOLD
-            } else {
-                FontWeight::SEMIBOLD
-            }
-        } else if english {
-            FontWeight::MEDIUM
+            FontWeight::SEMIBOLD
         } else {
-            FontWeight::NORMAL
+            FontWeight::MEDIUM
         })
         .border_1()
         .border_color(rgb(if primary {

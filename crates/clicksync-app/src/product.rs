@@ -1,4 +1,6 @@
 use crate::backend::{CapturePhase, SessionPrefix};
+pub use crate::i18n::strings::metrics::METRICS;
+use crate::i18n::{Loc, Locale, strings::menu};
 pub mod performance_analysis;
 pub mod performance_summary;
 pub(crate) mod polling_stream;
@@ -39,34 +41,24 @@ impl Page {
         Self::Calibration,
         Self::Keys,
     ];
-    pub fn label(self, english: bool) -> &'static str {
-        match (self, english) {
-            (Self::Performance, false) => "鼠标性能分析",
-            (Self::Performance, true) => "Mouse Performance",
-            (Self::Polling, false) => "回报率检测",
-            (Self::Polling, true) => "Report Rate",
-            (Self::Keys, false) => "按键双击检测",
-            (Self::Keys, true) => "Key Detection",
-            (Self::Sensitivity, false) => "鼠标灵敏度复制",
-            (Self::Sensitivity, true) => "Sensitivity Match",
-            (Self::Calibration, false) => "传感器角度校准",
-            (Self::Calibration, true) => "Angle Calibration",
-            (Self::Settings, false) => "设置",
-            (Self::Settings, true) => "Settings",
+    pub fn label(self) -> Loc {
+        match self {
+            Self::Performance => menu::PAGE_PERFORMANCE,
+            Self::Polling => menu::PAGE_POLLING,
+            Self::Keys => menu::PAGE_KEYS,
+            Self::Sensitivity => menu::PAGE_SENSITIVITY,
+            Self::Calibration => menu::PAGE_CALIBRATION,
+            Self::Settings => menu::PAGE_SETTINGS,
         }
     }
-    pub fn menu_meta(self, english: bool) -> &'static str {
-        match (self, english) {
-            (Self::Polling, false) => "REPORT RATE TEST",
-            (Self::Polling, true) => "RAW INPUT REPORT MONITOR",
-            (Self::Sensitivity, false) => "SENSITIVITY MATCH TOOL",
-            (Self::Sensitivity, true) => "MATCH TWO MOUSE FEELS",
-            (Self::Performance, _) => "MOUSE PERFORMANCE ANALYSIS",
-            (Self::Calibration, false) => "ANGLE CALIBRATION",
-            (Self::Calibration, true) => "MEASURE SWIPE ANGLE",
-            (Self::Keys, false) => "BUTTON / WHEEL / KEY CHECK",
-            (Self::Keys, true) => "BUTTON / WHEEL / KEY TIMING",
-            (Self::Settings, _) => "",
+    pub fn menu_meta(self) -> &'static str {
+        match self {
+            Self::Performance => menu::META_PERFORMANCE,
+            Self::Polling => menu::META_POLLING,
+            Self::Keys => menu::META_KEYS,
+            Self::Sensitivity => menu::META_SENSITIVITY,
+            Self::Calibration => menu::META_CALIBRATION,
+            Self::Settings => menu::META_SETTINGS,
         }
     }
 }
@@ -75,7 +67,10 @@ pub const DEFAULT_MONITORS: [usize; 3] = [5, 0, 1];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub english: bool,
+    /// `english` is the name this field shipped under; the alias keeps an
+    /// existing `settings.json` readable.
+    #[serde(alias = "english")]
+    pub locale: Locale,
     pub dark: bool,
     pub cpi: i32,
     pub target_cpi: i32,
@@ -90,7 +85,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            english: default_english(),
+            locale: Locale::from_system(),
             dark: true,
             cpi: 800,
             target_cpi: 800,
@@ -184,39 +179,6 @@ impl Settings {
     }
 }
 
-fn default_english() -> bool {
-    #[cfg(windows)]
-    {
-        let language = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
-        language & 0x03ff != 0x04
-    }
-    #[cfg(not(windows))]
-    {
-        true
-    }
-}
-pub const METRICS: [(Metric, &str, &str); 20] = [
-    (Metric::Count(Axis::X), "X 计数", "X counts"),
-    (Metric::Count(Axis::Y), "Y 计数", "Y counts"),
-    (Metric::DeltaMagnitude, "位移大小", "Delta magnitude"),
-    (Metric::CountTrend(Axis::X), "X 趋势", "X trend"),
-    (Metric::CountTrend(Axis::Y), "Y 趋势", "Y trend"),
-    (Metric::Interval, "报告时间间隔", "Report interval"),
-    (Metric::RawFrequency, "原始频率", "Raw frequency"),
-    (Metric::IntervalTrend, "间隔趋势", "Interval trend"),
-    (Metric::Frequency, "报告频率", "Report frequency"),
-    (Metric::Cumulative(Axis::X), "X 累计", "X cumulative"),
-    (Metric::Cumulative(Axis::Y), "Y 累计", "Y cumulative"),
-    (Metric::Trajectory, "轨迹", "Trajectory"),
-    (Metric::PathLength, "路径长度", "Path length"),
-    (Metric::Velocity(Axis::X), "X 速度", "X velocity"),
-    (Metric::Velocity(Axis::Y), "Y 速度", "Y velocity"),
-    (Metric::VelocityMagnitude, "速度大小", "Velocity magnitude"),
-    (Metric::PathSpeed, "路径速度", "Path speed"),
-    (Metric::Count(Axis::X), "XY 计数", "XY counts"),
-    (Metric::Cumulative(Axis::X), "XY 累计", "XY cumulative"),
-    (Metric::Velocity(Axis::X), "XY 速度", "XY velocity"),
-];
 pub fn secondary_metric(index: usize, histogram: bool) -> Option<Metric> {
     if histogram && supports_histogram(index) {
         return None;
@@ -624,7 +586,32 @@ mod settings_tests {
         assert_eq!(loaded.monitor_metrics, [5, 0, 1]);
         assert_eq!(loaded.cpi, settings.cpi);
         assert_eq!(loaded.dark, settings.dark);
-        assert_eq!(loaded.english, settings.english);
+        assert_eq!(loaded.locale, settings.locale);
+    }
+
+    #[test]
+    fn settings_from_before_the_locale_enum_still_choose_a_language() {
+        let legacy_english: Settings = serde_json::from_str(r#"{"english": true}"#).unwrap();
+        assert_eq!(legacy_english.locale, Locale::En);
+        let legacy_chinese: Settings = serde_json::from_str(r#"{"english": false}"#).unwrap();
+        assert_eq!(legacy_chinese.locale, Locale::Zh);
+        let current: Settings = serde_json::from_str(r#"{"locale": "zh"}"#).unwrap();
+        assert_eq!(current.locale, Locale::Zh);
+        assert_eq!(
+            serde_json::to_value(&current).unwrap()["locale"],
+            serde_json::json!("zh")
+        );
+    }
+
+    #[test]
+    fn every_page_names_itself_in_both_languages() {
+        for page in Page::ALL.into_iter().chain([Page::Settings]) {
+            let label = page.label();
+            for locale in Locale::ALL {
+                assert!(!locale.of(label).is_empty(), "{page:?} has an empty label");
+            }
+            assert!(!page.menu_meta().is_empty() || page == Page::Settings);
+        }
     }
 }
 

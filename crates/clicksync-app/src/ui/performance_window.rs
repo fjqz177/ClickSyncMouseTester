@@ -1,3 +1,6 @@
+use crate::i18n::strings::performance as S;
+use crate::i18n::strings::shared;
+
 use super::*;
 
 impl GpuiHost {
@@ -21,13 +24,7 @@ impl GpuiHost {
         let runtime = self.runtime.borrow();
         let catalog = &runtime.device_catalog;
         if self.selected.len() != required || !catalog.accepts_selection(&self.selected) {
-            self.control_error = Some(
-                self.text(
-                    "请选择可用且不同的鼠标设备。",
-                    "Select available, distinct mouse devices.",
-                )
-                .into(),
-            );
+            self.control_error = Some(Issue::Prose(S::SELECT_AVAILABLE));
             cx.notify();
             return;
         }
@@ -55,7 +52,7 @@ impl GpuiHost {
         let opened = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some(self.text("鼠标性能图表", "Mouse performance charts").into()),
+                    title: Some(self.t(S::MOUSE_PERFORMANCE_CHARTS).into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),
@@ -150,7 +147,7 @@ impl GpuiHost {
             Err(error) => {
                 self.receiver = self.runtime.borrow_mut().attach();
                 runtime::AppRuntime::bind_driver(&self.runtime, window, &cx.entity(), cx);
-                self.control_error = Some(error.to_string());
+                self.control_error = Some(Issue::Diagnostic(error.to_string()));
             }
         }
         cx.notify();
@@ -270,10 +267,7 @@ impl GpuiHost {
         let display_size =
             ((f32::from(window.viewport_size().width) - 136.0) / 8.0).clamp(96.0, 124.0);
         let mut modes = div().flex().flex_col().gap(px(10.0));
-        for (dual, zh, en) in [
-            (false, "单鼠标", "Single mouse"),
-            (true, "双鼠标对比", "Compare two mice"),
-        ] {
+        for (dual, mode) in [(false, S::MODE_SINGLE), (true, S::MODE_DUAL)] {
             let selected = self.workspace.dual == dual;
             modes = modes.child(
                 div()
@@ -304,7 +298,7 @@ impl GpuiHost {
                             .text_color(rgb(palette.accent))
                             .child(if selected { "→" } else { "" }),
                     )
-                    .child(self.text(zh, en))
+                    .child(self.t(mode))
                     .on_click(cx.listener(move |host, _, _, cx| {
                         if pending || host.workspace.dual == dual {
                             return;
@@ -366,7 +360,7 @@ impl GpuiHost {
                         choice,
                         self.selected.get(side) == Some(&key),
                         palette,
-                        self.settings.english,
+                        self.settings.locale,
                     )
                     .border_0()
                     .on_click(cx.listener(move |host, _, _, cx| {
@@ -384,126 +378,123 @@ impl GpuiHost {
                         .text_size(px(14.0))
                         .line_height(px(22.0))
                         .text_color(rgb(palette.muted))
-                        .child(self.text(
-                            "请连接并移动鼠标，未出现时重新检测。",
-                            "Connect and move a mouse. Rescan if it does not appear.",
-                        )),
+                        .child(self.t(S::CONNECT_MOVE_RESCAN)),
                 );
             }
-            devices = devices.child(
-                div()
-                    .h(px(77.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_start()
-                    .gap(px(48.0))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .child(setup_label(
-                                format!(
-                                    "{} {}",
-                                    self.text("鼠标", "MOUSE"),
-                                    if side == 0 { "A" } else { "B" }
-                                ),
-                                palette,
-                            ))
-                            .child(
-                                device_picker::text_trigger(
-                                    format!("setup-device-{side}"),
-                                    name.as_deref(),
+            devices =
+                devices.child(
+                    div()
+                        .h(px(77.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_start()
+                        .gap(px(48.0))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(setup_label(
+                                    format!(
+                                        "{} {}",
+                                        self.t(S::MOUSE),
+                                        if side == 0 { "A" } else { "B" }
+                                    ),
                                     palette,
-                                    self.settings.english,
-                                    !pending,
-                                    &anchor,
-                                )
-                                .on_click(cx.listener(
-                                    move |host, _, _, cx| {
-                                        if pending {
-                                            return;
-                                        }
-                                        host.device_menu =
-                                            !host.device_menu || host.workspace.device_side != side;
-                                        host.workspace.device_side = side;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .when(
-                                self.device_menu && self.workspace.device_side == side,
-                                |field| {
-                                    field.child(
-                                        gpui::deferred(
-                                            div()
-                                                .id(("setup-menu", side))
-                                                .absolute()
-                                                .top(px(82.0))
-                                                .w_full()
-                                                .flex()
-                                                .flex_col()
-                                                .border_1()
-                                                .border_color(rgb(palette.hairline))
-                                                .bg(rgb(palette.panel))
-                                                .occlude()
-                                                .child(
-                                                    device_picker::popup(
-                                                        format!("setup-popup-{side}"),
-                                                        palette,
-                                                        anchor,
-                                                        cx.listener(|host, _, _, cx| {
-                                                            host.device_menu = false;
-                                                            cx.notify();
-                                                        }),
-                                                    )
-                                                    .relative()
-                                                    .top_0()
-                                                    .border_0()
-                                                    .max_h(px(if side == 0 {
-                                                        280.0
-                                                    } else {
-                                                        192.0
-                                                    }))
-                                                    .child(choices),
-                                                )
-                                                .when(catalog_choices.len() > 3, |menu| {
-                                                    menu.child(
-                                                        div()
-                                                            .h(px(30.0))
-                                                            .px(px(12.0))
-                                                            .flex()
-                                                            .items_center()
-                                                            .text_size(px(13.0))
-                                                            .text_color(rgb(palette.muted))
-                                                            .child(self.text(
-                                                                "滚动查看全部设备",
-                                                                "Scroll to see all devices",
-                                                            )),
-                                                    )
-                                                }),
-                                        )
-                                        .with_priority(2),
+                                ))
+                                .child(
+                                    device_picker::text_trigger(
+                                        format!("setup-device-{side}"),
+                                        name.as_deref(),
+                                        palette,
+                                        self.settings.locale,
+                                        !pending,
+                                        &anchor,
                                     )
-                                },
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(136.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .child(setup_label("DPI", palette))
-                            .child(editor)
-                            .map(|field| field),
-                    )
-                    .map(|row| row),
-            );
+                                    .on_click(cx.listener(
+                                        move |host, _, _, cx| {
+                                            if pending {
+                                                return;
+                                            }
+                                            host.device_menu = !host.device_menu
+                                                || host.workspace.device_side != side;
+                                            host.workspace.device_side = side;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .when(
+                                    self.device_menu && self.workspace.device_side == side,
+                                    |field| {
+                                        field.child(
+                                            gpui::deferred(
+                                                div()
+                                                    .id(("setup-menu", side))
+                                                    .absolute()
+                                                    .top(px(82.0))
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .border_1()
+                                                    .border_color(rgb(palette.hairline))
+                                                    .bg(rgb(palette.panel))
+                                                    .occlude()
+                                                    .child(
+                                                        device_picker::popup(
+                                                            format!("setup-popup-{side}"),
+                                                            palette,
+                                                            anchor,
+                                                            cx.listener(|host, _, _, cx| {
+                                                                host.device_menu = false;
+                                                                cx.notify();
+                                                            }),
+                                                        )
+                                                        .relative()
+                                                        .top_0()
+                                                        .border_0()
+                                                        .max_h(px(if side == 0 {
+                                                            280.0
+                                                        } else {
+                                                            192.0
+                                                        }))
+                                                        .child(choices),
+                                                    )
+                                                    .when(catalog_choices.len() > 3, |menu| {
+                                                        menu.child(
+                                                            div()
+                                                                .h(px(30.0))
+                                                                .px(px(12.0))
+                                                                .flex()
+                                                                .items_center()
+                                                                .text_size(px(13.0))
+                                                                .text_color(rgb(palette.muted))
+                                                                .child(self.t(
+                                                                    S::SCROLL_TO_SEE_ALL_DEVICES,
+                                                                )),
+                                                        )
+                                                    }),
+                                            )
+                                            .with_priority(2),
+                                        )
+                                    },
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(136.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(setup_label("DPI", palette))
+                                .child(editor)
+                                .map(|field| field),
+                        )
+                        .map(|row| row),
+                );
         }
         let ready = {
             let runtime = self.runtime.borrow();
@@ -513,9 +504,9 @@ impl GpuiHost {
         };
         let next_button = design::button(
             "performance-next",
-            self.text("进入图表  →", "OPEN CHARTS  →"),
+            self.t(S::OPEN_CHARTS),
             palette,
-            self.settings.english,
+            self.settings.locale,
             true,
             ready,
         )
@@ -550,7 +541,7 @@ impl GpuiHost {
                     .text_color(rgb(palette.accent))
                     .child("+"),
             )
-            .child(self.text("重新检测设备", "Scan devices"))
+            .child(self.t(S::SCAN_DEVICES))
             .on_click(cx.listener(move |host, _, _, cx| {
                 if !pending
                     && let Err(error) = host.runtime.borrow_mut().enqueue_control(
@@ -559,83 +550,126 @@ impl GpuiHost {
                         clicksync_core::protocol::ControlCommand::RescanDevices,
                     )
                 {
-                    host.control_error = Some(error);
+                    host.control_error = Some(Issue::Diagnostic(error));
                 }
                 cx.notify();
             }));
-        let error = localized_ui_error(&self.control_error, &None, self.settings.english);
+        let error = localized_ui_error(&self.control_error, &None, self.locale());
         let status = if let Some(error) = &error {
             error.clone()
         } else if pending {
-            self.text("正在准备设备…", "Preparing devices…").into()
+            self.t(shared::PREPARING_DEVICES).into()
         } else if no_devices {
-            self.text(
-                "连接并移动鼠标后即可继续。",
-                "Connect and move a mouse to continue.",
-            )
-            .into()
+            self.t(S::CONNECT_MOVE_CONTINUE).into()
         } else if ready {
             String::new()
         } else if self.workspace.dual {
-            self.text(
-                "请选择两只不同的鼠标。",
-                "Select two distinct mice to continue.",
-            )
-            .into()
+            self.t(S::SELECT_TWO_DISTINCT).into()
         } else {
-            self.text("请选择一只鼠标。", "Select a mouse to continue.")
-                .into()
+            self.t(S::SELECT_A_MOUSE_TO_CONTINUE).into()
         };
-        div().id("performance-setup").size_full().flex().flex_col()
-            .px(px(68.0)).pt(px(32.0)).pb(px(20.0))
-            .bg(rgb(palette.background)).text_color(rgb(palette.text))
+        div()
+            .id("performance-setup")
+            .size_full()
+            .flex()
+            .flex_col()
+            .px(px(68.0))
+            .pt(px(32.0))
+            .pb(px(20.0))
+            .bg(rgb(palette.background))
+            .text_color(rgb(palette.text))
             .font(design::ui_font())
-            .child(div().flex_shrink_0().font_family(design::DISPLAY_FONT)
-                .font_weight(gpui::FontWeight::BOLD).text_size(px(display_size))
-                .line_height(px(display_size * 1.12)).child("PERFORMANCE")
-                )
             .child(
-                div().flex_1().min_h_0().flex().items_center()
-                    .child(div().w_full().flex().items_start().gap(px(88.0))
-                    .child(
-                        div().w(px(320.0)).flex_shrink_0().flex().flex_col().gap(px(24.0))
-                            .child(setup_label(self.text("测试模式", "TEST MODE"), palette))
-                            .child(modes)
-                            .child(div().h(px(48.0)).flex_shrink_0().pl(px(36.0))
-                                .text_size(px(14.0)).line_height(px(24.0))
-                                .text_color(rgb(palette.muted))
-                                .child(if self.workspace.dual {
-                                    ""
-                                } else {
-                                    self.text("记录移动轨迹、速度与报告时间间隔。",
-                                        "Record trajectory, speed and report intervals.")
-                                })
-                                ),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().flex().flex_col().gap(px(24.0))
-                            .child(devices)
-                            .child(div().min_h(px(44.0)).flex_shrink_0()
-                                .text_size(px(13.0)).line_height(px(22.0))
-                                .text_color(rgb(palette.muted))
-                                .child(if no_devices {
-                                    self.text("请连接并移动鼠标，未出现时重新检测。",
-                                        "Connect and move a mouse. Rescan if it does not appear.")
-                                } else {
-                                    self.text("DPI 与鼠标当前设置一致，用于计算移动速度。",
-                                        "Match each DPI to the mouse's current setting for accurate speed.")
-                                })
-                                )
-                            .child(refresh),
-                    )),
+                div()
+                    .flex_shrink_0()
+                    .font_family(design::DISPLAY_FONT)
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_size(px(display_size))
+                    .line_height(px(display_size * 1.12))
+                    .child(S::SECTION_TITLE),
             )
-            .child(div().h(px(64.0)).flex_shrink_0().border_t_1()
-                .border_color(rgb(palette.hairline)).pt(px(16.0))
-                .flex().items_center().justify_between().gap(px(24.0))
-                .child(div().flex_1().min_w_0().text_size(px(13.0)).line_height(px(22.0))
-                    .text_color(rgb(if error.is_some() { palette.accent } else { palette.muted }))
-                    .child(status))
-                .child(next_button))
+            .child(
+                div().flex_1().min_h_0().flex().items_center().child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(88.0))
+                        .child(
+                            div()
+                                .w(px(320.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(24.0))
+                                .child(setup_label(self.t(S::TEST_MODE), palette))
+                                .child(modes)
+                                .child(
+                                    div()
+                                        .h(px(48.0))
+                                        .flex_shrink_0()
+                                        .pl(px(36.0))
+                                        .text_size(px(14.0))
+                                        .line_height(px(24.0))
+                                        .text_color(rgb(palette.muted))
+                                        .child(if self.workspace.dual {
+                                            ""
+                                        } else {
+                                            self.t(S::RECORD_TRAJECTORY)
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(24.0))
+                                .child(devices)
+                                .child(
+                                    div()
+                                        .min_h(px(44.0))
+                                        .flex_shrink_0()
+                                        .text_size(px(13.0))
+                                        .line_height(px(22.0))
+                                        .text_color(rgb(palette.muted))
+                                        .child(if no_devices {
+                                            self.t(S::CONNECT_MOVE_RESCAN)
+                                        } else {
+                                            self.t(S::MATCH_EACH_DPI)
+                                        }),
+                                )
+                                .child(refresh),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .h(px(64.0))
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(rgb(palette.hairline))
+                    .pt(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(24.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.0))
+                            .line_height(px(22.0))
+                            .text_color(rgb(if error.is_some() {
+                                palette.accent
+                            } else {
+                                palette.muted
+                            }))
+                            .child(status),
+                    )
+                    .child(next_button),
+            )
     }
 }
 

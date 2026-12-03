@@ -72,7 +72,7 @@ impl GpuiHost {
             return;
         }
         if let Err(error) = self.lock.acquire() {
-            self.control_error = Some(error);
+            self.control_error = Some(Issue::Diagnostic(error));
             return;
         }
         self.business_input.first = None;
@@ -134,7 +134,7 @@ impl GpuiHost {
                         self.sensitivity.binding_issues[slot] =
                             Some(sensitivity::BindingIssue::Error(error));
                     } else {
-                        self.control_error = Some(error);
+                        self.control_error = Some(Issue::Diagnostic(error));
                     }
                     self.lock.release();
                 }

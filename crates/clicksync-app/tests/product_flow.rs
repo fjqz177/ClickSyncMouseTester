@@ -140,7 +140,7 @@ fn product_modes_comparison_fixed_exports_queries_and_replacement() {
     let (mut session, prefix) = fixture();
     let worker = ChartWorker::spawn();
     let mut id = 1;
-    for (metric, &(metric_kind, _, _)) in METRICS.iter().enumerate() {
+    for (metric, &(metric_kind, _)) in METRICS.iter().enumerate() {
         for basis in [false, true] {
             for histogram in [false, true] {
                 for style in 0..if histogram { 1 } else { 3 } {

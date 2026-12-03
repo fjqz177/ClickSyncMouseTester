@@ -41,6 +41,7 @@ cargo fmt --all   # 提交前；仓库当前 fmt 干净
 - 错误分层：底层 crate 用 `io::Result`；`app::backend` 边界用 `Result<T, String>`；UI 层用 `gpui::Result`，`anyhow!` / `ensure!` / `bail!` 来自 `gpui::private::anyhow`——代码里用了 anyhow 而 Cargo.toml 里没有，因为它经 GPUI 转发。
 - 注释用英文，只写不变量与原因（如 "Store-before-queue-recheck must not become a store/load reorder"），不写做了什么；原子的 `Ordering` 不显然时注明理由。
 - 测试组织：小套件内联 `#[cfg(test)] mod tests`；大套件拆到同目录的 `*_tests.rs` / `tests.rs`，仅在 `#[cfg(test)]` 下挂载；集成测试在 `crates/<c>/tests/`，多个测试共用的 helper 放 `tests/common/`，单个测试用 `#[path]` 挂载的拆分模块放 `tests/support/`。fixture 跟着消费它的 crate 走（`crates/<c>/tests/fixtures/`），仓库根目录不放。
+- 文案：用户可见的中英文一律写成 `crates/clicksync-app/src/i18n/strings/<页面>.rs` 里的 `pub(crate) const NAME: Loc = loc("中文", "English")`，视图只引用 `S::NAME` / `shared::NAME`，不写裸中文字面量、不写 `if english` 分支。带数字的句子写成该模块下的函数，用 `tfmt!(locale, "…{n}…", "…{n}…")`。语言是 `Locale` 枚举，切换只在渲染期发生：状态里存 `Issue`/`Loc`，不存已翻译的 `String`。品牌/装饰性英文标题（菜单副标题、`SECTION_TITLE`）用 `&str` 常量，不进 `Loc`，注释里写明为什么不需要翻译。`i18n::guard` 的守卫测试（汉字只在 strings、中英顺序、中英双向一译、一句只住一个模块、无双重转义、白名单仍在用且不得定义文案）会拦截遗漏，新增文案不需要改别处。
 
 ## 可选功能与 `CLICKSYNC_*` 环境变量
 

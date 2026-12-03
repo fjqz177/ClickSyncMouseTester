@@ -1,4 +1,6 @@
 use crate::chart::ChartResult;
+use crate::i18n::strings::shared;
+use crate::i18n::{Issue, Locale, strings::chart as S};
 use clicksync_chart::gpu::{
     GpuError, PublishedChartLayer, RenderSpec, Renderer, ResourceLimits, ResourceReport, Viewport,
 };
@@ -41,7 +43,7 @@ pub struct ChartViewReport {
     pub logical_bounds: [f32; 4],
     pub outer_bounds: [f32; 4],
     pub resources: Option<ResourceReport>,
-    pub error: Option<String>,
+    pub error: Option<Issue>,
 }
 
 pub struct ChartView {
@@ -69,9 +71,46 @@ pub struct ChartView {
     capacity_blocked: Option<(u32, u32, u64)>,
     workspace_style: bool,
     dark: bool,
-    english: bool,
+    locale: Locale,
     trajectory: bool,
     linked: Option<(u64, Vec<clicksync_chart::Point>)>,
+}
+
+/// A readout column. Carrying the field rather than its caption keeps column
+/// widths independent of wording and language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadoutField {
+    Dataset,
+    Range,
+    Samples,
+    Share,
+    Report,
+    Time,
+    Value,
+    Axis(&'static str),
+}
+
+impl ReadoutField {
+    pub(crate) fn width(self) -> f32 {
+        match self {
+            Self::Dataset => 44.0,
+            Self::Range => 184.0,
+            Self::Report | Self::Samples | Self::Share => 88.0,
+            Self::Time | Self::Value | Self::Axis(_) => 156.0,
+        }
+    }
+    pub(crate) fn text(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Dataset => locale.of(S::DATASET),
+            Self::Range => locale.of(S::RANGE),
+            Self::Samples => locale.of(shared::SAMPLES),
+            Self::Share => locale.of(S::SHARE),
+            Self::Report => locale.of(S::REPORT),
+            Self::Time => locale.of(S::TIME),
+            Self::Value => locale.of(S::VALUE),
+            Self::Axis(text) => text,
+        }
+    }
 }
 
 impl ChartView {
@@ -113,7 +152,7 @@ impl ChartView {
             capacity_blocked: None,
             workspace_style: false,
             dark: false,
-            english: false,
+            locale: Locale::default(),
             trajectory: false,
             linked: None,
         })
@@ -271,7 +310,7 @@ impl ChartView {
             self.viewport_revision += 1;
         }
     }
-    pub fn set_theme(&mut self, dark: bool, english: bool) {
+    pub fn set_theme(&mut self, dark: bool, locale: Locale) {
         if !self.workspace_style || self.dark != dark {
             self.viewport_revision += 1;
         }
@@ -286,7 +325,7 @@ impl ChartView {
         }
         self.workspace_style = true;
         self.dark = dark;
-        self.english = english;
+        self.locale = locale;
     }
     pub fn enable_trajectory(&mut self) {
         self.trajectory = self.result.request.kind == clicksync_chart::gpu::PlotKind::Trajectory;
@@ -1045,13 +1084,9 @@ impl ChartView {
                     Err(GpuError::ResourceBusy) => {}
                     Err(GpuError::LayerCapacity) => {
                         self.capacity_blocked = Some(capacity_key);
-                        self.report.error = Some(
-                            if self.english {
-                                "Chart size exceeds the layer budget. Reduce the window size or comparison groups."
-                            } else {
-                                "图表尺寸超出图层预算，请缩小窗口或减少比较组。"
-                            }.into(),
-                        );
+                        // The report is a diagnostic artifact, so it records one
+                        // reading; paint derives the visible sentence per locale.
+                        self.report.error = Some(Issue::Prose(S::LAYER_BUDGET));
                         self.report.resources = Some(renderer.report());
                         return Ok(());
                     }
@@ -1066,20 +1101,18 @@ impl ChartView {
             Ok(())
         });
         if let Err(error) = answer {
-            self.report.error = Some(error.to_string());
+            self.report.error = Some(Issue::Diagnostic(error.to_string()));
         }
     }
 
     pub fn paint(&mut self, window: &mut Window, cx: &mut App) {
         if self.capacity_blocked.is_some() {
-            if let Some(error) = &self.report.error {
-                text(
-                    error.clone(),
-                    self.bounds.origin + point(px(8.0), px(8.0)),
-                    window,
-                    cx,
-                );
-            }
+            text(
+                self.locale.of(S::LAYER_BUDGET).to_owned(),
+                self.bounds.origin + point(px(8.0), px(8.0)),
+                window,
+                cx,
+            );
             return;
         }
         let Some(presentation) = &self.displayed else {
@@ -1163,12 +1196,12 @@ impl ChartView {
         self.report.axes_request_id = presentation.layer.version.spec.request_id;
         if !self.workspace_style {
             text(
-                format!(
-                    "数据 {} · 分析 {} · 图层 {} · GPU {}",
+                S::pipeline(
+                    self.locale,
                     presentation.result.request.prefix.received_sequence,
                     presentation.layer.version.processed_end,
                     presentation.layer.version.published_end,
-                    presentation.layer.version.spec.device_epoch
+                    presentation.layer.version.spec.device_epoch,
                 ),
                 point(plot.origin.x, plot.origin.y - px(22.0)),
                 window,
@@ -1257,7 +1290,7 @@ impl ChartView {
     }
 
     /// Read only the displayed hit; the workspace owns its fixed readout location.
-    pub(crate) fn hover_readout(&self) -> Vec<(&'static str, String)> {
+    pub(crate) fn hover_readout(&self) -> Vec<(ReadoutField, String)> {
         let Some(presentation) = &self.displayed else {
             return Vec::new();
         };
@@ -1271,17 +1304,13 @@ impl ChartView {
             && (readout.is_some() || self.histogram_hover.is_some())
         {
             rows.push((
-                if self.english { "Dataset" } else { "数据组" },
+                ReadoutField::Dataset,
                 ["A", "B", "C"][self.dataset.min(2)].to_owned(),
             ));
         }
         if let Some(bin) = self.histogram_hover {
             rows.push((
-                if self.english {
-                    "Value"
-                } else {
-                    "数值区间"
-                },
+                ReadoutField::Range,
                 format!(
                     "{} {}",
                     units[0].histogram_range(
@@ -1292,44 +1321,27 @@ impl ChartView {
                     units[0].symbol()
                 ),
             ));
-            rows.push((
-                if self.english { "Samples" } else { "样本数" },
-                bin.count.to_string(),
-            ));
+            rows.push((ReadoutField::Samples, bin.count.to_string()));
             if units[1] == crate::chart::labels::Unit::Percent {
-                rows.push((
-                    if self.english { "Share" } else { "占比" },
-                    format!("{:.2}%", bin.value),
-                ));
+                rows.push((ReadoutField::Share, format!("{:.2}%", bin.value)));
             }
         } else if presentation.result.request.kind != clicksync_chart::gpu::PlotKind::Histogram
             && let Some((index, point)) = readout
         {
-            rows.push((
-                if self.english {
-                    "Report"
-                } else {
-                    "报告序号"
-                },
-                format!("#{index}"),
-            ));
+            rows.push((ReadoutField::Report, format!("#{index}")));
             rows.push((
                 if self.trajectory {
-                    "X"
-                } else if self.english {
-                    "Time"
+                    ReadoutField::Axis("X")
                 } else {
-                    "时间"
+                    ReadoutField::Time
                 },
                 format!("{} {}", units[0].readout(point.x), units[0].symbol()),
             ));
             rows.push((
                 if self.trajectory {
-                    "Y"
-                } else if self.english {
-                    "Value"
+                    ReadoutField::Axis("Y")
                 } else {
-                    "数值"
+                    ReadoutField::Value
                 },
                 format!("{} {}", units[1].readout(point.y), units[1].symbol()),
             ));
@@ -1533,5 +1545,39 @@ fn chart_text_aligned(
     position.x -= line.width * align;
     if let Err(error) = line.paint(position, px(16.0), window, cx) {
         eprintln!("chart labels: {error}");
+    }
+}
+
+#[cfg(test)]
+mod readout_field_tests {
+    use super::*;
+
+    #[test]
+    fn readout_columns_name_themselves_in_both_languages() {
+        for field in [
+            ReadoutField::Dataset,
+            ReadoutField::Range,
+            ReadoutField::Samples,
+            ReadoutField::Share,
+            ReadoutField::Report,
+            ReadoutField::Time,
+            ReadoutField::Value,
+            ReadoutField::Axis("X"),
+        ] {
+            assert!(field.width() > 0.0);
+            for locale in Locale::ALL {
+                assert!(!field.text(locale).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn axis_columns_carry_the_axis_name_instead_of_a_translation() {
+        assert_eq!(ReadoutField::Axis("X").text(Locale::Zh), "X");
+        assert_eq!(ReadoutField::Axis("Y").text(Locale::En), "Y");
+        assert_eq!(
+            ReadoutField::Axis("X").width(),
+            ReadoutField::Axis("Y").width()
+        );
     }
 }

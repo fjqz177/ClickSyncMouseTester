@@ -73,7 +73,7 @@ pub(in crate::ui) fn run(path: PathBuf) -> Result<(), Box<dyn std::error::Error>
                             window.windows_presentation_count(),
                             host.menu.coverage,
                             runtime.driver_starts,
-                            host.settings.english,
+                            host.settings.locale,
                             unsafe { GetForegroundWindow() } == hwnd(window),
                             (host.menu.brand_pending, host.menu.brand.clone()),
                             devices,
@@ -87,7 +87,7 @@ pub(in crate::ui) fn run(path: PathBuf) -> Result<(), Box<dyn std::error::Error>
                 ensure!(first.0 > 0, "carrier removed before main submitted a frame");
                 ensure!(first.1 > 0.9 || motion_preference::reduced(), "window construction consumed exit time");
                 ensure!(first.2 == 1, "startup created multiple runtime drivers");
-                ensure!(first.3 != Settings::default().english, "loading-time language edit was overwritten");
+                  ensure!(first.3 != Settings::default().locale, "loading-time language edit was overwritten");
                 ensure!(!first.5 .0, "startup handed off before naming the device brand");
                 Timer::after(Duration::from_millis(1100)).await;
                 main.update(cx, |host, _, _| {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::chart::ChartResult;
+use crate::i18n::strings::{detail as S, shared};
 use crate::product::performance_analysis::{Group, PlotOptions};
 use std::{collections::hash_map::RandomState, hash::BuildHasher};
 use workspace::compact_button;
@@ -137,13 +138,7 @@ impl GpuiHost {
             || self.runtime.borrow().pending_action().is_some()
             || self.workspace.analysis.is_none()
         {
-            self.workspace.range_error = Some(
-                self.text(
-                    "请先暂停采集，再打开图表详情。",
-                    "Pause capture to open plot detail.",
-                )
-                .into(),
-            );
+            self.workspace.range_error = Some(Issue::Prose(S::PAUSE_TO_OPEN_DETAIL));
             return;
         }
         self.save_detail_view();
@@ -310,7 +305,7 @@ impl GpuiHost {
                             Ok(view) => {
                                 self.workspace.extra_views.push(Rc::new(RefCell::new(view)))
                             }
-                            Err(error) => self.control_error = Some(error),
+                            Err(error) => self.control_error = Some(Issue::Diagnostic(error)),
                         }
                     }
                     continue;
@@ -319,7 +314,7 @@ impl GpuiHost {
             if let Some(view) = target {
                 let mut view = view.borrow_mut();
                 if let Err(error) = view.set_result(result.clone()) {
-                    self.control_error = Some(error);
+                    self.control_error = Some(Issue::Diagnostic(error));
                 }
             } else {
                 let view = (|| {
@@ -327,7 +322,7 @@ impl GpuiHost {
                     if side > 0 {
                         view.select_dataset(side)?;
                     }
-                    view.set_theme(self.settings.dark, self.settings.english);
+                    view.set_theme(self.settings.dark, self.settings.locale);
                     view.enable_trajectory();
                     if let Some(viewport) = saved {
                         view.set_viewport(viewport, true);
@@ -336,29 +331,23 @@ impl GpuiHost {
                 })();
                 match view {
                     Ok(view) => *target = Some(view),
-                    Err(error) => self.control_error = Some(error),
+                    Err(error) => self.control_error = Some(Issue::Diagnostic(error)),
                 }
             }
         }
         for view in &self.workspace.extra_views {
             let mut view = view.borrow_mut();
-            view.set_theme(self.settings.dark, self.settings.english);
+            view.set_theme(self.settings.dark, self.settings.locale);
             view.enable_trajectory();
             if let Err(error) = view.set_result(result.clone()) {
-                self.control_error = Some(error);
+                self.control_error = Some(Issue::Diagnostic(error));
             }
         }
     }
 
     pub(super) fn set_analysis_range(&mut self, start: f64, end: f64) {
         if !start.is_finite() || !end.is_finite() || start < 0.0 || end < start {
-            self.workspace.range_error = Some(
-                self.text(
-                    "范围需要有效的非负起点和不小于起点的终点。",
-                    "Use a non-negative start and an end at or after the start.",
-                )
-                .into(),
-            );
+            self.workspace.range_error = Some(Issue::Prose(S::RANGE_INVALID));
             return;
         }
         if self
@@ -514,10 +503,7 @@ impl GpuiHost {
             .iter()
             .any(|field| !field.read(cx).content.is_empty())
         {
-            self.workspace.range_error = Some(
-                self.text("请输入有效的时间范围。", "Enter a valid time range.")
-                    .into(),
-            );
+            self.workspace.range_error = Some(Issue::Prose(S::ENTER_A_VALID_TIME_RANGE));
         }
     }
 
@@ -547,7 +533,7 @@ impl GpuiHost {
         self.workspace.detail_editor_context = Some(editor_context);
         let metric = self.workspace.detail.unwrap();
         let histogram = self.workspace.detail_histogram;
-        let (_, chinese, english) = METRICS[metric];
+        let (_, label) = METRICS[metric];
         let options = self.detail_options(metric);
         let heading = div()
             .min_h(px(30.0))
@@ -560,15 +546,11 @@ impl GpuiHost {
                     .font_family(design::DISPLAY_FONT)
                     .text_size(px(20.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "{}{}",
-                        self.text(chinese, english),
-                        if histogram {
-                            self.text("分布", " distribution")
-                        } else {
-                            ""
-                        }
-                    )),
+                    .child(if histogram {
+                        format!("{} · {}", self.t(label), self.t(S::DISTRIBUTION))
+                    } else {
+                        self.t(label).to_owned()
+                    }),
             )
             .child(
                 div()
@@ -585,8 +567,8 @@ impl GpuiHost {
             .py(px(2.0));
         let mut basis = div().flex().items_center().gap(px(2.0));
         for (logical, label) in [
-            (false, self.text("采集时间", "Capture time")),
-            (true, self.text("会话时间", "Session time")),
+            (false, self.t(S::CAPTURE_TIME)),
+            (true, self.t(S::SESSION_TIME)),
         ] {
             basis = basis.child(
                 compact_button(
@@ -610,7 +592,7 @@ impl GpuiHost {
             );
         }
         toolbar = toolbar.child(basis);
-        for (index, label) in [(0, self.text("从", "From")), (1, self.text("至", "To"))] {
+        for (index, label) in [(0, self.t(S::FROM)), (1, self.t(S::TO))] {
             let field = self.workspace.detail_editors[index].clone();
             let value = range
                 .map(|range| if index == 0 { range.0 } else { range.1 })
@@ -618,13 +600,7 @@ impl GpuiHost {
                 .unwrap_or_default();
             field.update(cx, |field, cx| {
                 field.palette = palette;
-                field.set_placeholder(if index == 0 {
-                    "0"
-                } else if self.settings.english {
-                    "End"
-                } else {
-                    "结束"
-                });
+                field.set_placeholder(if index == 0 { "0" } else { self.t(shared::END) });
                 if sync_editors && field.content.as_ref() != value {
                     field.set_value(&value, cx);
                 }
@@ -655,7 +631,7 @@ impl GpuiHost {
         toolbar = toolbar.child(
             compact_button(
                 "detail-clear-range",
-                self.text("重置范围", "Reset range"),
+                self.t(S::RESET_RANGE),
                 palette,
                 false,
                 can_clear_range,
@@ -668,11 +644,11 @@ impl GpuiHost {
             })),
         );
         if !histogram && metric != 11 {
-            for (id, chinese, english, selected) in [
-                (0, "连线", "Lines", options.lines),
-                (1, "采样线", "Stems", options.stems),
-                (2, "趋势线", "Trend", options.trend),
-                (3, "标记缺口", "Gaps", options.gaps),
+            for (id, layer, selected) in [
+                (0, S::LAYER_LINES, options.lines),
+                (1, S::LAYER_STEMS, options.stems),
+                (2, S::LAYER_TREND, options.trend),
+                (3, S::LAYER_GAPS, options.gaps),
             ] {
                 if id == 2 && !matches!(metric, 0 | 1 | 5 | 17) {
                     continue;
@@ -680,7 +656,7 @@ impl GpuiHost {
                 display = display.child(
                     workspace::toggle_row(
                         format!("detail-option-{id}"),
-                        self.text(chinese, english),
+                        self.t(layer),
                         palette,
                         selected,
                         true,
@@ -711,7 +687,7 @@ impl GpuiHost {
                         "detail-gap-target",
                         format!(
                             "{} {}",
-                            self.text("缺口目标", "Gap target"),
+                            self.t(S::GAP_TARGET),
                             ["A", "B", "C"][analysis
                                 .input
                                 .datasets
@@ -746,10 +722,7 @@ impl GpuiHost {
                     scale: clicksync_chart::HistogramScale::Percent,
                 });
             let mut scales = div().flex().gap(px(4.0));
-            for (percent, label) in [
-                (true, self.text("占比 %", "Share %")),
-                (false, self.text("样本数", "Samples")),
-            ] {
+            for (percent, label) in [(true, self.t(S::SHARE)), (false, self.t(shared::SAMPLES))] {
                 let scale = if percent {
                     clicksync_chart::HistogramScale::Percent
                 } else {
@@ -788,7 +761,7 @@ impl GpuiHost {
             display = display.child(
                 workspace::toggle_row(
                     "histogram-policy",
-                    self.text("锁定分箱", "Lock bins"),
+                    self.t(S::LOCK_BINS),
                     palette,
                     matches!(spec.policy, clicksync_chart::HistogramPolicy::Fixed(_)),
                     ready,
@@ -807,7 +780,7 @@ impl GpuiHost {
         display = display.child(
             compact_button(
                 "detail-fit",
-                self.text("全局视图", "Global view"),
+                self.t(shared::GLOBAL_VIEW),
                 palette,
                 false,
                 can_fit,
@@ -827,7 +800,7 @@ impl GpuiHost {
             display = display.child(
                 compact_button(
                     "detail-focus-values",
-                    self.text("主体视图", "Focus view"),
+                    self.t(shared::FOCUS_VIEW),
                     palette,
                     false,
                     can_fit,
@@ -906,27 +879,54 @@ impl GpuiHost {
                     .items_center()
                     .justify_center()
                     .text_color(rgb(palette.muted))
-                    .child(self.text("正在准备图表…", "Preparing plot…")),
+                    .child(self.t(S::PREPARING_PLOT)),
             )
         });
         let inspector = div()
             .id("detail-inspector")
-            .w(px(232.0)).flex_shrink_0().h_full().overflow_y_scroll()
-            .flex().flex_col().gap(px(22.0)).pl(px(20.0)).pt(px(8.0))
-            .border_l_1().border_color(rgb(palette.hairline))
+            .w(px(232.0))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(22.0))
+            .pl(px(20.0))
+            .pt(px(8.0))
+            .border_l_1()
+            .border_color(rgb(palette.hairline))
             .child(self.detail_statistics(metric, palette).when(
-                options.gaps && !histogram && METRICS[metric].0 != clicksync_chart::Metric::Trajectory,
+                options.gaps
+                    && !histogram
+                    && METRICS[metric].0 != clicksync_chart::Metric::Trajectory,
                 |panel| panel.child(self.workspace_gap_readout(cx)),
             ))
-            .child(div().border_t_1().border_color(rgb(palette.hairline)).pt(px(14.0))
-                .child(div().mb(px(10.0)).font_weight(gpui::FontWeight::MEDIUM).child(self.text("图层与视野", "Layers & view")))
-                .child(display))
-            .child(div().text_size(px(12.0)).line_height(px(22.0)).text_color(rgb(palette.muted))
-                .child(if METRICS[metric].0 == clicksync_chart::Metric::Trajectory {
-                    self.text("拖动平移 · 滚轮等比缩放\n双击查看全局\nEsc 返回总览", "Drag to pan · Scroll to zoom equally\nDouble-click for global view\nEsc to overview")
-                } else {
-                    self.text("拖动平移 · 滚轮缩放\nShift + 滚轮：仅缩放横轴\nCtrl + 滚轮：仅缩放纵轴\n双击查看全局\nEsc 返回总览", "Drag to pan · Scroll to zoom\nShift + scroll: X axis only\nCtrl + scroll: Y axis only\nDouble-click for global view\nEsc to overview")
-                }));
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(palette.hairline))
+                    .pt(px(14.0))
+                    .child(
+                        div()
+                            .mb(px(10.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(self.t(S::LAYERS_VIEW)),
+                    )
+                    .child(display),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .line_height(px(22.0))
+                    .text_color(rgb(palette.muted))
+                    .child(
+                        if METRICS[metric].0 == clicksync_chart::Metric::Trajectory {
+                            self.t(S::HINT_PAN_ZOOM)
+                        } else {
+                            self.t(S::HINT_PAN_ZOOM_AXES)
+                        },
+                    ),
+            );
         div()
             .flex_1()
             .min_h_0()
@@ -953,14 +953,20 @@ impl GpuiHost {
                     .child(toolbar.flex_1().min_w_0())
                     .child(self.workspace_inspection_readout(cx)),
             )
-            .when_some(self.workspace.range_error.clone(), |row, message| {
-                row.child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(rgb(0xb04758))
-                        .child(message),
-                )
-            })
+            .when_some(
+                self.workspace
+                    .range_error
+                    .as_ref()
+                    .map(|issue| issue.text(self.locale())),
+                |row, message| {
+                    row.child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(0xb04758))
+                            .child(message),
+                    )
+                },
+            )
             .child(
                 div()
                     .flex_1()
@@ -1046,14 +1052,11 @@ impl GpuiHost {
                 .h(px(22.0))
                 .text_size(px(12.0))
                 .text_color(rgb(palette.muted))
-                .child(format!(
-                    "{}  {group}",
-                    self.text("当前窗口缺口", "Window gaps")
-                )),
+                .child(format!("{}  {group}", self.t(S::WINDOW_GAPS))),
         );
         for (label, value) in [
-            (self.text("缺口数量", "Gap count"), count),
-            (self.text("平均间隔", "Mean interval"), mean),
+            (self.t(S::GAP_COUNT), count),
+            (self.t(S::MEAN_INTERVAL), mean),
         ] {
             panel = panel.child(
                 div()
@@ -1098,7 +1101,7 @@ impl GpuiHost {
             .gap(px(12.0))
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
                 "{}  {}",
-                self.text("统计", "Statistics"),
+                self.t(S::STATISTICS),
                 ["A", "B", "C"][group.min(2)]
             )))
             .child(
@@ -1107,18 +1110,18 @@ impl GpuiHost {
                     .text_size(px(12.0))
                     .text_color(rgb(palette.muted))
                     .child(if dataset.is_none() {
-                        self.text("正在计算…", "Calculating…")
+                        self.t(S::CALCULATING)
                     } else if summary.is_none_or(|summary| summary.sample_count == 0) {
-                        self.text("此范围暂无有效样本", "No valid samples in this range")
+                        self.t(S::NO_VALID_SAMPLES_IN_THIS_RANGE)
                     } else if self
                         .workspace
                         .analysis
                         .as_ref()
                         .is_some_and(|a| a.range.is_some())
                     {
-                        self.text("所选时间范围", "Selected time range")
+                        self.t(S::SELECTED_TIME_RANGE)
                     } else {
-                        self.text("全部采集数据", "Full capture")
+                        self.t(S::FULL_CAPTURE)
                     }),
             );
         let Some(summary) = summary else { return panel };
@@ -1127,7 +1130,7 @@ impl GpuiHost {
             summary,
             dataset.unwrap().histogram_statistics,
             parameters.metric,
-            self.settings.english,
+            self.locale(),
         ) {
             panel = panel.child(
                 div()
@@ -1151,7 +1154,7 @@ impl GpuiHost {
         if let Some(explanation) = statistics::explanation(
             parameters.metric,
             parameters.histogram.is_some(),
-            self.settings.english,
+            self.locale(),
         ) {
             panel = panel.child(
                 div()
@@ -1350,30 +1353,15 @@ impl GpuiHost {
     pub(super) fn analysis_menu(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
         let mut items = div().flex().flex_col().gap(px(12.0));
-        for (zh, en, metrics, histogram) in [
-            (
-                "移动与速度",
-                "Motion & speed",
-                &[11, 16, 13, 14, 19][..],
-                false,
-            ),
-            (
-                "采样与计数",
-                "Timing & counts",
-                &[5, 8, 0, 1, 17, 9, 10, 18][..],
-                false,
-            ),
-            ("分布", "Distribution", &[5, 0, 1, 2][..], true),
-            (
-                "其他指标",
-                "Other metrics",
-                &[6, 7, 3, 4, 2, 12, 15][..],
-                false,
-            ),
+        for (group, metrics, histogram) in [
+            (S::GROUP_MOTION, &[11, 16, 13, 14, 19][..], false),
+            (S::GROUP_TIMING, &[5, 8, 0, 1, 17, 9, 10, 18][..], false),
+            (S::DISTRIBUTION, &[5, 0, 1, 2][..], true),
+            (S::GROUP_OTHER, &[6, 7, 3, 4, 2, 12, 15][..], false),
         ] {
             let mut choices = div().flex().flex_wrap().gap(px(4.0));
             for &metric in metrics {
-                let (_, chinese, english) = METRICS[metric];
+                let (_, label) = METRICS[metric];
                 let selected = self.workspace.detail == Some(metric)
                     && self.workspace.detail_histogram == histogram;
                 choices = choices.child(
@@ -1388,7 +1376,7 @@ impl GpuiHost {
                                 "detail-type"
                             }
                         ),
-                        self.text(chinese, english),
+                        self.t(label),
                         palette,
                         false,
                         true,
@@ -1419,7 +1407,7 @@ impl GpuiHost {
                             .text_size(px(12.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.muted))
-                            .child(self.text(zh, en)),
+                            .child(self.t(group)),
                     )
                     .child(choices),
             );
@@ -1449,10 +1437,10 @@ impl GpuiHost {
     pub(super) fn analysis_data_menu(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
         let mut items = div().flex().flex_col().gap(px(4.0));
-        for (action, chinese, english) in [
-            ("import", "导入数据 JSON…", "Import data JSON…"),
-            ("compare", "导入比较数据 JSON…", "Import comparison JSON…"),
-            ("export", "导出完整数据 JSON…", "Export full data JSON…"),
+        for (action, caption) in [
+            ("import", S::FILE_IMPORT),
+            ("compare", S::FILE_COMPARE),
+            ("export", S::FILE_EXPORT),
         ] {
             if self.workspace.detail.is_some() && action == "import" {
                 continue;
@@ -1470,7 +1458,7 @@ impl GpuiHost {
             items = items.child(
                 compact_button(
                     format!("dataset-{action}"),
-                    self.text(chinese, english),
+                    self.t(caption),
                     palette,
                     false,
                     enabled,
@@ -1486,10 +1474,14 @@ impl GpuiHost {
             );
         }
         if self.workspace.analysis.is_some() {
-            items = items.child(div().px(px(12.0)).py(px(6.0)).text_size(px(12.0))
-                .text_color(rgb(palette.muted))
-                .child(self.text("导出所选数据组的全部记录，不受时间范围限制。",
-                    "Exports all records of the selected dataset, independent of the time range.")));
+            items = items.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(palette.muted))
+                    .child(self.t(S::EXPORT_DATASET_RECORDS)),
+            );
         }
         if let Some(analysis) = &self.workspace.analysis {
             items = items.child(
@@ -1501,7 +1493,7 @@ impl GpuiHost {
                     .border_color(rgb(palette.hairline))
                     .text_size(px(12.0))
                     .text_color(rgb(palette.muted))
-                    .child(self.text("统计与导出使用的数据组", "Dataset for statistics & export")),
+                    .child(self.t(S::DATASET_FOR_STATISTICS_EXPORT)),
             );
             for (index, (key, snapshot)) in analysis.input.datasets.iter().enumerate() {
                 let cpi = self
@@ -1550,7 +1542,7 @@ impl GpuiHost {
                             row.child(
                                 compact_button(
                                     format!("dataset-remove-{key}"),
-                                    self.text("移除", "Remove"),
+                                    self.t(S::REMOVE),
                                     palette,
                                     false,
                                     !self.file_busy,
@@ -1575,10 +1567,7 @@ impl GpuiHost {
                         .px(px(8.0))
                         .py(px(6.0))
                         .text_size(px(12.0))
-                        .child(self.text(
-                            "比较组已满。替换最早导入的一组？",
-                            "Comparison slots are full. Replace the oldest import?",
-                        )),
+                        .child(self.t(S::REPLACE_COMPARISON_GROUP)),
                 )
                 .child(
                     div()
@@ -1587,7 +1576,7 @@ impl GpuiHost {
                         .child(
                             compact_button(
                                 "comparison-replace",
-                                self.text("替换", "Replace"),
+                                self.t(S::REPLACE),
                                 palette,
                                 true,
                                 true,
@@ -1600,7 +1589,7 @@ impl GpuiHost {
                         .child(
                             compact_button(
                                 "comparison-cancel",
-                                self.text("取消", "Cancel"),
+                                self.t(S::CANCEL),
                                 palette,
                                 false,
                                 true,
@@ -1661,7 +1650,7 @@ impl GpuiHost {
                     destination,
                 });
             }
-            Err(error) => self.control_error = Some(error),
+            Err(error) => self.control_error = Some(Issue::Diagnostic(error)),
         }
     }
 
@@ -1741,7 +1730,9 @@ impl GpuiHost {
                             destination,
                             None,
                         ),
-                        Ok(Err(error)) => host.control_error = Some(error.to_string()),
+                        Ok(Err(error)) => {
+                            host.control_error = Some(Issue::Diagnostic(error.to_string()))
+                        }
                         _ => {}
                     }
                     cx.notify();
@@ -1786,7 +1777,7 @@ impl GpuiHost {
                     Ok(Err(error))
                         if host.workspace.file_epoch == epoch && host.import_identity == source =>
                     {
-                        host.control_error = Some(error.to_string())
+                        host.control_error = Some(Issue::Diagnostic(error.to_string()))
                     }
                     _ => {}
                 }
@@ -1839,17 +1830,13 @@ impl GpuiHost {
                 self.query_request = None;
             }
             Ok(FileResult::Saved(path)) => {
-                self.file_message = Some(format!(
-                    "{} · {}",
-                    self.text("已导出", "Exported"),
-                    path.display()
-                ))
+                self.file_message = Some(Issue::Composed {
+                    text: S::EXPORTED,
+                    detail: path.display().to_string(),
+                })
             }
             Ok(FileResult::Duplicate { operation }) if *operation == context.operation => {
-                self.file_message = Some(
-                    self.text("该数据组已存在。", "This dataset is already present.")
-                        .into(),
-                );
+                self.file_message = Some(Issue::Prose(S::THIS_DATASET_IS_ALREADY_PRESENT));
             }
             Ok(FileResult::ConvertedRange { operation, range })
                 if *operation == context.operation =>
@@ -1858,12 +1845,10 @@ impl GpuiHost {
                     self.logical = !self.logical;
                     self.set_analysis_range(*start, *end);
                 } else {
-                    self.workspace.range_error = Some(self.text(
-                        "这个范围在另一时间基准中无法保持同一组报告。请清除范围后切换。",
-                        "This range cannot keep the same reports in the other time basis. Clear the range first.").into());
+                    self.workspace.range_error = Some(Issue::Prose(S::RANGE_BASIS_MISMATCH));
                 }
             }
-            Err(error) => self.control_error = Some(error.clone()),
+            Err(error) => self.control_error = Some(Issue::Diagnostic(error.clone())),
             _ => {}
         }
         true
@@ -2094,7 +2079,7 @@ impl GpuiHost {
                 }
                 self.workspace.link = Some(link);
             }
-            Err(error) => self.control_error = Some(error),
+            Err(error) => self.control_error = Some(Issue::Diagnostic(error)),
         }
         true
     }
@@ -2180,7 +2165,7 @@ mod filename_tests {
 
     #[test]
     fn export_filename_uses_mouse_name_and_four_character_alphanumeric_code() {
-        for name in ["罗技 G PRO X", "Razer_Viper_V3"] {
+        for name in ["Logitech G PRO X", "Razer_Viper_V3"] {
             let filename = default_export_filename(name);
             let stem = filename.strip_suffix(".json").unwrap();
             let (mouse_name, code) = stem.rsplit_once('_').unwrap();

@@ -200,10 +200,10 @@ pub(in crate::ui) async fn exercise(
                 h.selected.is_empty() && h.polling.status == Status::Disconnected,
                 "device removal retained a selected polling device"
             );
-            for english in [false, true] {
+            for locale in Locale::ALL {
                 update_backend_error(&mut h.backend_error, &fault, h.page_generation);
                 ensure!(
-                    localized_ui_error(&None, &h.backend_error, english).is_none(),
+                    localized_ui_error(&None, &h.backend_error, locale).is_none(),
                     "polling duplicated its local recovery state with a raw diagnostic"
                 );
             }
@@ -226,7 +226,7 @@ pub(in crate::ui) async fn exercise(
                 h.polling.status == Status::Ready,
                 "a retired session fault leaked into a fresh polling page"
             );
-            h.backend_error = fault.error.clone();
+            h.backend_error = fault.error.clone().map(Issue::Diagnostic);
             h.navigate(Page::Keys);
             ensure!(
                 h.page == Page::Keys && h.backend_error.is_none(),

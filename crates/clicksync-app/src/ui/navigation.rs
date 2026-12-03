@@ -1,5 +1,6 @@
 //! Original curtain, item choreography, device brands and spring interaction.
 use super::*;
+use crate::i18n::strings::shared;
 use gpui::{Div, Stateful};
 use std::{collections::BTreeMap, sync::OnceLock, time::Instant};
 
@@ -410,8 +411,8 @@ impl Motion {
             }
             self.last = now;
             self.underlines = [
-                !settings.english,
-                settings.english,
+                settings.locale == Locale::Zh,
+                settings.locale == Locale::En,
                 !settings.dark,
                 settings.dark,
             ]
@@ -463,8 +464,8 @@ impl Motion {
             }
         }
         let selected = [
-            !settings.english,
-            settings.english,
+            settings.locale == Locale::Zh,
+            settings.locale == Locale::En,
             !settings.dark,
             settings.dark,
         ];
@@ -893,10 +894,34 @@ pub(super) fn menu<T: 'static>(
         );
     let mut utilities = div().flex().items_center();
     for (index, id, label, selected, action) in [
-        (0, "menu-zh", "简中", !settings.english, Action::Language),
-        (1, "menu-en", "EN", settings.english, Action::Language),
-        (2, "menu-light", "LIGHT", !settings.dark, Action::Theme),
-        (3, "menu-dark", "DARK", settings.dark, Action::Theme),
+        (
+            0,
+            "menu-zh",
+            shared::MENU_CHINESE,
+            settings.locale == Locale::Zh,
+            Action::Language,
+        ),
+        (
+            1,
+            "menu-en",
+            shared::MENU_ENGLISH,
+            settings.locale == Locale::En,
+            Action::Language,
+        ),
+        (
+            2,
+            "menu-light",
+            shared::MENU_LIGHT,
+            !settings.dark,
+            Action::Theme,
+        ),
+        (
+            3,
+            "menu-dark",
+            shared::MENU_DARK,
+            settings.dark,
+            Action::Theme,
+        ),
     ] {
         if index == 1 || index == 3 {
             utilities = utilities.child(div().mx(px(8.0)).child("/"));
@@ -1082,7 +1107,7 @@ pub(super) fn menu<T: 'static>(
                     .child(
                         moving_text(
                             &motion.text_cache,
-                            page.menu_meta(settings.english),
+                            page.menu_meta(),
                             TextFont {
                                 family: design::DISPLAY_FONT,
                                 size: META_TEXT_SIZE,
@@ -1097,9 +1122,8 @@ pub(super) fn menu<T: 'static>(
                         .w(px(text_width)),
                     ),
             );
-        let title_y =
-            title_top - (1.0 - entered) * item_scale * if settings.english { 105.0 } else { 96.0 };
-        if settings.english {
+        let title_y = title_top - (1.0 - entered) * item_scale * 96.0;
+        if settings.locale == Locale::En {
             let title = &titles()[index];
             entry = entry.child(
                 gpui::svg()
@@ -1122,7 +1146,7 @@ pub(super) fn menu<T: 'static>(
             entry = entry.child(
                 moving_text(
                     &motion.text_cache,
-                    page.label(false),
+                    settings.locale.of(page.label()),
                     TextFont {
                         family: design::DISPLAY_FONT,
                         size: MENU_TITLE_SIZE * item_scale,

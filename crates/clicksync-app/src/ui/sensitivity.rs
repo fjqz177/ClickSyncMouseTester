@@ -1,3 +1,6 @@
+use crate::i18n::strings::sensitivity as S;
+use crate::i18n::strings::shared;
+
 use super::*;
 use clicksync_chart::analysis::sensitivity::{Failure, MatchFrame, Stage};
 use gpui::{Div, FontWeight, SharedString, Stateful};
@@ -17,38 +20,23 @@ pub(super) enum BindingIssue {
 }
 
 impl BindingIssue {
-    fn text(&self, english: bool, other_bound: bool) -> &str {
+    fn text(&self, locale: Locale, other_bound: bool) -> &str {
         use clicksync_capture::observation::MotionResult;
-        let (chinese, english_text) = match self {
+        let text = match self {
             Self::Error(error) if error == "no eligible motion device" => {
                 if other_bound {
-                    (
-                        "未检测到另一只鼠标，请连接后重试",
-                        "No other mouse found. Connect another mouse and retry.",
-                    )
+                    S::BIND_NO_OTHER_MOUSE
                 } else {
-                    (
-                        "未检测到可绑定的鼠标，请连接后重试",
-                        "No mouse found. Connect a mouse and retry.",
-                    )
+                    S::BIND_NO_MOUSE
                 }
             }
             Self::Error(error) => return error,
-            Self::Motion(MotionResult::TimedOut) => (
-                "未检测到鼠标移动，请点击重试",
-                "No movement detected. Click Retry to bind.",
-            ),
-            Self::Motion(MotionResult::DeviceRemoved) => (
-                "鼠标已断开，请连接后重试",
-                "Mouse disconnected. Reconnect it and retry.",
-            ),
-            Self::Motion(MotionResult::Revoked) => (
-                "绑定已取消，请点击重试",
-                "Binding cancelled. Click Retry to bind.",
-            ),
+            Self::Motion(MotionResult::TimedOut) => S::BIND_NO_MOVEMENT,
+            Self::Motion(MotionResult::DeviceRemoved) => S::BIND_DISCONNECTED,
+            Self::Motion(MotionResult::Revoked) => S::BIND_CANCELLED,
             Self::Motion(MotionResult::Selected(_)) => return "",
         };
-        if english { english_text } else { chinese }
+        locale.of(text)
     }
 }
 
@@ -173,23 +161,14 @@ pub(super) fn can_resume_capture(status: &crate::backend::AppStatus, selected: &
         && !capture_incomplete(status)
 }
 
-fn disconnected_hint(disconnected: [bool; 2], english: bool) -> Option<&'static str> {
-    let (chinese, english_text) = match disconnected {
+fn disconnected_hint(disconnected: [bool; 2], locale: Locale) -> Option<&'static str> {
+    let text = match disconnected {
         [false, false] => return None,
-        [true, false] => (
-            "被复制鼠标需要重新绑定。",
-            "Bind the reference mouse again.",
-        ),
-        [false, true] => (
-            "请重新绑定目标鼠标，并填写当前 DPI。",
-            "Bind the target mouse again and enter its current DPI.",
-        ),
-        [true, true] => (
-            "请重新绑定两只鼠标，并填写目标鼠标当前 DPI。",
-            "Bind both mice again and enter the target mouse's current DPI.",
-        ),
+        [true, false] => S::REBIND_REFERENCE,
+        [false, true] => S::REBIND_TARGET,
+        [true, true] => S::REBIND_BOTH,
     };
-    Some(if english { english_text } else { chinese })
+    Some(locale.of(text))
 }
 
 fn next_setup_focus(current: usize, backward: bool, bindings_enabled: [bool; 2]) -> usize {
@@ -326,22 +305,22 @@ fn glyphs(step: Step, width: f32, height: f32) -> Vec<Glyph> {
     let size = setup_word_size(width, height);
     match step {
         Step::Setup => {
-            word(&mut output, "SOURCE", 0.0, 12.0, size, 1.0);
+            word(&mut output, S::GUIDE_SOURCE, 0.0, 12.0, size, 1.0);
             word(
                 &mut output,
-                "TARGET",
-                width - word_width("TARGET", size),
+                S::GUIDE_TARGET,
+                width - word_width(S::GUIDE_TARGET, size),
                 height - size * 1.12,
                 size,
                 1.0,
             );
         }
         Step::Measure => {
-            word(&mut output, "SOURCE", 0.0, 8.0, size * 0.9, 0.04);
+            word(&mut output, S::GUIDE_SOURCE, 0.0, 8.0, size * 0.9, 0.04);
             word(
                 &mut output,
-                "TARGET",
-                width - word_width("TARGET", size * 0.9),
+                S::GUIDE_TARGET,
+                width - word_width(S::GUIDE_TARGET, size * 0.9),
                 height - size * 0.9 * 1.12,
                 size * 0.9,
                 0.04,
@@ -596,18 +575,18 @@ impl GpuiHost {
         let group: SharedString = format!("sensitivity-bind-{side}").into();
         let text = if pending {
             if self.runtime.borrow().pending_action() == Some("observe") {
-                self.text("正在检测…", "Checking…")
+                self.t(S::CHECKING)
             } else {
-                self.text("等待移动…", "Waiting…")
+                self.t(S::WAITING)
             }
         } else if bound {
-            self.text("解除绑定", "Unbind")
+            self.t(S::UNBIND)
         } else if self.sensitivity.binding_issues[side].is_some() {
-            self.text("重试绑定", "Retry")
+            self.t(S::RETRY)
         } else if self.sensitivity.disconnected[side] {
-            self.text("重新绑定", "Rebind")
+            self.t(S::REBIND)
         } else {
-            self.text("绑定", "Bind")
+            self.t(S::BIND)
         };
         div()
             .id(group.clone())
@@ -726,36 +705,24 @@ impl GpuiHost {
     pub(super) fn sensitivity_binding_hint(&self, side: usize) -> &str {
         if self.business_input.binding_slot == Some(side) {
             return if self.runtime.borrow().pending_action() == Some("observe") {
-                self.text("正在检测可用鼠标…", "Checking available mice…")
+                self.t(S::CHECKING_AVAILABLE_MICE)
             } else if side == 0 {
-                self.text(
-                    "请只移动被复制鼠标，自动完成绑定",
-                    "Move only the reference mouse to bind it.",
-                )
+                self.t(S::MOVE_ONLY_REFERENCE)
             } else {
-                self.text(
-                    "请只移动目标鼠标，自动完成绑定",
-                    "Move only the target mouse to bind it.",
-                )
+                self.t(S::MOVE_ONLY_TARGET)
             };
         }
         if let Some(issue) = &self.sensitivity.binding_issues[side] {
             return issue.text(
-                self.settings.english,
+                self.settings.locale,
                 self.business_input.bindings[1 - side].is_some(),
             );
         }
         if self.sensitivity.disconnected[side] {
-            return self.text(
-                "连接鼠标后，点击重新绑定并移动这只鼠标",
-                "Connect the mouse, then click Rebind and move it.",
-            );
+            return self.t(S::CONNECT_MOUSE);
         }
         if self.business_input.bindings[side].is_none() {
-            return self.text(
-                "点击绑定，再移动这只鼠标",
-                "Click Bind, then move this mouse.",
-            );
+            return self.t(S::CLICK_BIND);
         }
         ""
     }
@@ -838,7 +805,7 @@ impl GpuiHost {
                                 .label(key)
                                 .map(str::to_owned)
                         })
-                        .unwrap_or_else(|| self.text("未绑定", "Not bound").to_owned());
+                        .unwrap_or_else(|| self.t(S::NOT_BOUND).to_owned());
                     let pending = self.business_input.binding_slot == Some(side);
                     form = form.child(
                         div()
@@ -853,16 +820,16 @@ impl GpuiHost {
                                     .gap(px(12.0))
                                     .child(label(
                                         if side == 0 {
-                                            self.text("被复制鼠标", "Reference mouse")
+                                            self.t(S::REFERENCE_MOUSE)
                                         } else {
-                                            self.text("目标鼠标", "Target mouse")
+                                            self.t(S::TARGET_MOUSE)
                                         },
                                         palette.muted,
                                         14.0,
                                     ))
                                     .when(self.sensitivity.disconnected[side], |row| {
                                         row.child(label(
-                                            self.text("需要重新绑定", "Rebind required"),
+                                            self.t(S::REBIND_REQUIRED),
                                             palette.muted,
                                             13.0,
                                         ))
@@ -912,23 +879,19 @@ impl GpuiHost {
                         .flex_col()
                         .gap(px(8.0))
                         .child(label(
-                            self.text("目标鼠标当前 DPI", "Target mouse current DPI"),
+                            self.t(S::TARGET_MOUSE_CURRENT_DPI),
                             palette.muted,
                             14.0,
                         ))
                         .child(self.sensitivity.editor.as_ref().unwrap().clone())
                         .child(label(
-                            self.text("50–50000 · 整数", "50–50000 · Whole number"),
+                            self.t(S::N_50_50000_WHOLE_NUMBER),
                             palette.muted,
                             13.0,
                         )),
                 );
                 form = form.when_some(
-                    localized_ui_error(
-                        &self.control_error,
-                        &self.backend_error,
-                        self.settings.english,
-                    ),
+                    localized_ui_error(&self.control_error, &self.backend_error, self.locale()),
                     |form, error| form.child(label(error, palette.accent, 13.0)),
                 );
                 hero = hero.child(
@@ -948,9 +911,9 @@ impl GpuiHost {
                 footer = footer.justify_end().child(
                     design::button(
                         "sensitivity-next",
-                        self.text("下一步", "NEXT"),
+                        self.t(S::NEXT),
                         palette,
-                        self.settings.english,
+                        self.settings.locale,
                         true,
                         ready,
                     )
@@ -1001,44 +964,32 @@ impl GpuiHost {
                     active.map_or_else(
                         || "10".into(),
                         |f| match f.stage {
-                            Stage::Preparing => self.text("准备", "Ready").into(),
-                            Stage::Finishing => self.text("分析", "Checking").into(),
+                            Stage::Preparing => self.t(S::STAGE_PREPARING).into(),
+                            Stage::Finishing => self.t(S::STAGE_FINISHING).into(),
                             Stage::Collecting => format!("{:.0}%", f.progress * 100.0),
                         },
                     )
                 });
                 let hint = if let Some(hint) =
-                    disconnected_hint(self.sensitivity.disconnected, self.settings.english)
+                    disconnected_hint(self.sensitivity.disconnected, self.settings.locale)
                 {
                     hint
                 } else if let Some(hint) =
-                    capture_failure_hint(status.as_ref(), self.settings.english)
+                    capture_failure_hint(status.as_ref(), self.settings.locale)
                 {
                     hint
                 } else if !valid {
-                    self.text(
-                        "结果已过期，重新绑定后再使用。",
-                        "Result expired. Bind the devices again.",
-                    )
+                    self.t(S::RESULT_EXPIRED)
                 } else if let Some(frame) = frame.filter(|f| f.failure != Failure::None) {
-                    failure_text(frame.failure, self.settings.english)
+                    failure_text(frame.failure, self.settings.locale)
                 } else if recommended.is_some() {
-                    self.text(
-                        "将目标鼠标设为此 DPI，匹配相同平移下的灵敏度。",
-                        "Set the target to this DPI to match translation sensitivity.",
-                    )
+                    self.t(S::SET_TARGET_DPI)
                 } else if active.is_some_and(|f| f.stage == Stage::Preparing) {
-                    self.text(
-                        "先贴稳两只鼠标，提示变化后开始移动。",
-                        "Hold both mice together. Wait for the move prompt.",
-                    )
+                    self.t(S::HOLD_BOTH_MICE)
                 } else if active.is_some_and(|f| f.stage == Stage::Finishing) {
-                    self.text("移动已完成。", "Movement complete.")
+                    self.t(S::MOVEMENT_COMPLETE)
                 } else {
-                    self.text(
-                        "并排贴稳，保持朝向，一起向右移动。",
-                        "Hold both mice together. Keep their heading and move right.",
-                    )
+                    self.t(S::HOLD_BOTH_MOVE_RIGHT)
                 };
                 let content_top = 12.0;
                 let content_bottom = height - 12.0;
@@ -1086,16 +1037,14 @@ impl GpuiHost {
                                             .label(key)
                                             .map(str::to_owned)
                                     })
-                                    .unwrap_or_else(|| {
-                                        self.text("目标鼠标", "target mouse").into()
-                                    });
-                                format!("{} {target_name} DPI", self.text("推荐", "Recommended"))
+                                    .unwrap_or_else(|| self.t(S::TARGET_MOUSE).into());
+                                format!("{} {target_name} DPI", self.t(S::RECOMMENDED))
                             } else if needs_retry {
-                                self.text("测量状态", "Measurement status").to_owned()
+                                self.t(S::MEASUREMENT_STATUS).to_owned()
                             } else if active.is_some() {
-                                self.text("测量进度", "Measurement progress").to_owned()
+                                self.t(S::MEASUREMENT_PROGRESS).to_owned()
                             } else {
-                                self.text("移动距离", "Swipe distance").to_owned()
+                                self.t(S::SWIPE_DISTANCE).to_owned()
                             },
                             palette.muted,
                             14.0,
@@ -1142,7 +1091,7 @@ impl GpuiHost {
                                 .map_or_else(String::new, |frame| {
                                     format!(
                                         "{} {:.4} ×  ·  {:+.1}%",
-                                        self.text("调整倍率", "Scale"),
+                                        self.t(S::SCALE),
                                         frame.scale,
                                         (frame.scale - 1.0) * 100.0
                                     )
@@ -1168,16 +1117,13 @@ impl GpuiHost {
                     .child(
                         label(
                             if disconnected {
-                                self.text("需要重新绑定", "Rebind required")
+                                self.t(S::REBIND_REQUIRED)
                             } else if recommended.is_some() {
-                                self.text("测量完成", "Measurement complete")
+                                self.t(S::MEASUREMENT_COMPLETE)
                             } else if needs_retry {
-                                self.text("需要重新测量", "Measure again")
+                                self.t(S::REMEASURE_REQUIRED)
                             } else {
-                                self.text(
-                                    "按下\"S\"或点击开始，两只鼠标一起移动。",
-                                    "Press \"S\" or click Start, then move both mice together.",
-                                )
+                                self.t(S::PRESS_S_THEN_MOVE)
                             },
                             palette.text,
                             26.0,
@@ -1194,11 +1140,7 @@ impl GpuiHost {
                             .line_height(px(22.0)),
                     )
                     .when_some(
-                        localized_ui_error(
-                            &self.control_error,
-                            &self.backend_error,
-                            self.settings.english,
-                        ),
+                        localized_ui_error(&self.control_error, &self.backend_error, self.locale()),
                         |content, error| {
                             content.child(
                                 label(error, palette.accent, 13.0)
@@ -1237,17 +1179,17 @@ impl GpuiHost {
                     let connected = !self.sensitivity.disconnected[side]
                         && self.business_input.bindings[side].is_some();
                     let state = if self.sensitivity.disconnected[side] {
-                        self.text("待重新绑定", "Rebind required")
+                        self.t(S::REBIND_PENDING)
                     } else if !connected {
-                        self.text("等待绑定", "Not connected")
+                        self.t(S::NOT_CONNECTED)
                     } else if let Some(active) = active {
                         if active.packet_counts[side] > 0 {
-                            self.text("已收到运动", "Motion received")
+                            self.t(S::MOTION_RECEIVED)
                         } else {
-                            self.text("等待运动", "Waiting for motion")
+                            self.t(S::WAITING_FOR_MOTION)
                         }
                     } else {
-                        self.text("就绪", "Ready")
+                        self.t(shared::READY)
                     };
                     progress = progress.child(
                         div()
@@ -1264,9 +1206,9 @@ impl GpuiHost {
                                     .gap(px(12.0))
                                     .child(label(
                                         if side == 0 {
-                                            self.text("被复制鼠标", "Reference mouse")
+                                            self.t(S::REFERENCE_MOUSE)
                                         } else {
-                                            self.text("目标鼠标", "Target mouse")
+                                            self.t(S::TARGET_MOUSE)
                                         },
                                         palette.muted,
                                         14.0,
@@ -1296,7 +1238,7 @@ impl GpuiHost {
                                                 .label(key)
                                                 .map(str::to_owned)
                                         })
-                                        .unwrap_or_else(|| self.text("未绑定", "Not bound").into()),
+                                        .unwrap_or_else(|| self.t(S::NOT_BOUND).into()),
                                     palette.text,
                                     17.0,
                                 )
@@ -1331,12 +1273,9 @@ impl GpuiHost {
                             if recommended.is_some()
                                 || active.is_some_and(|active| active.stage == Stage::Finishing)
                             {
-                                self.text("距离按目标 DPI 估算", "Distance estimated from target DPI")
+                                self.t(S::DISTANCE_ESTIMATED_FROM_TARGET_DPI)
                             } else {
-                                self.text(
-                                    "距离按目标 DPI 估算 · 避免相互滑动或转动",
-                                    "Distance estimated from target DPI · Avoid slipping or twisting",
-                                )
+                                self.t(S::DISTANCE_ESTIMATED_TARGET)
                             },
                             palette.muted,
                             13.0,
@@ -1362,9 +1301,9 @@ impl GpuiHost {
                     .child(
                         design::button(
                             "sensitivity-back-setup",
-                            self.text("← 设备与 DPI", "← Devices & DPI"),
+                            self.t(S::DEVICES_DPI),
                             palette,
-                            self.settings.english,
+                            self.settings.locale,
                             false,
                             true,
                         )
@@ -1383,9 +1322,9 @@ impl GpuiHost {
                             .child(
                                 design::button(
                                     "sensitivity-rebind",
-                                    self.text("重新绑定", "Rebind"),
+                                    self.t(S::REBIND),
                                     palette,
-                                    self.settings.english,
+                                    self.settings.locale,
                                     disconnected,
                                     true,
                                 )
@@ -1410,9 +1349,9 @@ impl GpuiHost {
                                 d.child(
                                     design::button(
                                         "sensitivity-remeasure",
-                                        self.text("重新测量", "Measure again"),
+                                        self.t(S::MEASURE_AGAIN),
                                         palette,
-                                        self.settings.english,
+                                        self.settings.locale,
                                         recommended.is_none(),
                                         can_retry,
                                     )
@@ -1437,12 +1376,12 @@ impl GpuiHost {
                                     design::button(
                                         "sensitivity-copy",
                                         if self.sensitivity.copied {
-                                            self.text("已复制", "Copied")
+                                            self.t(shared::COPIED)
                                         } else {
-                                            self.text("复制 DPI", "Copy DPI")
+                                            self.t(S::COPY_DPI)
                                         },
                                         palette,
-                                        self.settings.english,
+                                        self.settings.locale,
                                         can_copy,
                                         can_copy,
                                     )
@@ -1463,14 +1402,14 @@ impl GpuiHost {
                                         design::button(
                                             "sensitivity-start-measurement",
                                             if active.is_some() {
-                                                self.text("取消测量", "Cancel")
+                                                self.t(S::CANCEL)
                                             } else if recommended.is_some() {
-                                                self.text("测量完成", "Complete")
+                                                self.t(S::COMPLETE)
                                             } else {
-                                                self.text("开始测量 · S", "Start · S")
+                                                self.t(S::START_S)
                                             },
                                             palette,
-                                            self.settings.english,
+                                            self.settings.locale,
                                             recommended.is_none(),
                                             can_start || active.is_some(),
                                         )
@@ -1538,48 +1477,24 @@ fn measurement_readout_size(number: &str, compact: bool) -> f32 {
 
 fn capture_failure_hint(
     status: Option<&crate::backend::AppStatus>,
-    english: bool,
+    locale: Locale,
 ) -> Option<&'static str> {
-    status.filter(|status| capture_incomplete(status)).map(|_| {
-        if english {
-            "Capture failed or data is incomplete. Reset and measure again."
-        } else {
-            "采集失败或数据不完整，请重置后重新测量。"
-        }
-    })
+    status
+        .filter(|status| capture_incomplete(status))
+        .map(|_| locale.of(S::CAPTURE_INCOMPLETE))
 }
-fn failure_text(failure: Failure, english: bool) -> &'static str {
-    let pair = match failure {
-        Failure::Timeout => ("测量超时，请重试。", "Measurement timed out. Try again."),
-        Failure::TooFast => (
-            "移动过快，请放慢一点。",
-            "Movement was too fast. Slow down.",
-        ),
-        Failure::InsufficientPackets => (
-            "有效数据太少。贴稳后以适中速度重试。",
-            "Too little usable data. Hold both mice together and retry at a moderate speed.",
-        ),
-        Failure::DirectionMismatch => (
-            "两只鼠标移动角度差距较大。",
-            "The mice moved at different angles.",
-        ),
-        Failure::PathShapeMismatch => (
-            "两只鼠标的轨迹形态不一致。",
-            "The mice followed different path shapes.",
-        ),
-        Failure::UnstableScale => (
-            "前后段比例不一致。贴稳两只鼠标后重试。",
-            "The scale changed during the swipe. Hold both mice together and retry.",
-        ),
-        Failure::InvalidInput => (
-            "输入时间或计数异常，请重新测量。",
-            "Invalid input. Please measure again.",
-        ),
-        Failure::None | Failure::Unsynchronized => {
-            ("两只鼠标不同步。", "The mice were not synchronized.")
-        }
+fn failure_text(failure: Failure, locale: Locale) -> &'static str {
+    let text = match failure {
+        Failure::Timeout => S::FAILURE_TIMEOUT,
+        Failure::TooFast => S::FAILURE_TOO_FAST,
+        Failure::InsufficientPackets => S::FAILURE_INSUFFICIENT,
+        Failure::DirectionMismatch => S::FAILURE_DIRECTION,
+        Failure::PathShapeMismatch => S::FAILURE_PATH,
+        Failure::UnstableScale => S::FAILURE_SCALE,
+        Failure::InvalidInput => S::FAILURE_INVALID,
+        Failure::None | Failure::Unsynchronized => S::FAILURE_UNSYNCHRONIZED,
     };
-    if english { pair.1 } else { pair.0 }
+    locale.of(text)
 }
 
 #[cfg(test)]
@@ -1623,23 +1538,18 @@ mod tests {
 
     #[test]
     fn disconnected_hint_identifies_the_role_and_target_dpi_requirement() {
-        assert!(disconnected_hint([false; 2], false).is_none());
-        assert!(disconnected_hint([false; 2], true).is_none());
-        for (english, source, target) in [
-            (false, "被复制鼠标", "目标鼠标"),
-            (true, "reference mouse", "target mouse"),
-        ] {
-            assert!(
-                disconnected_hint([true, false], english)
-                    .unwrap()
-                    .contains(source)
+        for locale in Locale::ALL {
+            assert!(disconnected_hint([false; 2], locale).is_none());
+            assert_eq!(
+                disconnected_hint([true, false], locale),
+                Some(locale.of(S::REBIND_REFERENCE))
             );
-            let target_hint = disconnected_hint([false, true], english).unwrap();
-            assert!(target_hint.contains(target) && target_hint.contains("DPI"));
-            assert!(
-                disconnected_hint([true; 2], english)
-                    .unwrap()
-                    .contains("DPI")
+            let target_hint = disconnected_hint([false, true], locale).unwrap();
+            assert_eq!(target_hint, locale.of(S::REBIND_TARGET));
+            assert!(target_hint.contains("DPI"));
+            assert_eq!(
+                disconnected_hint([true; 2], locale),
+                Some(locale.of(S::REBIND_BOTH))
             );
         }
     }
@@ -1664,43 +1574,38 @@ mod tests {
         use clicksync_capture::observation::MotionResult;
         let missing = BindingIssue::Error("no eligible motion device".into());
         assert_eq!(
-            missing.text(false, false),
-            "未检测到可绑定的鼠标，请连接后重试"
+            missing.text(Locale::Zh, false),
+            Locale::Zh.of(S::BIND_NO_MOUSE)
         );
         assert_eq!(
-            missing.text(false, true),
-            "未检测到另一只鼠标，请连接后重试"
+            missing.text(Locale::Zh, true),
+            Locale::Zh.of(S::BIND_NO_OTHER_MOUSE)
         );
         assert_eq!(
-            missing.text(true, false),
-            "No mouse found. Connect a mouse and retry."
+            missing.text(Locale::En, false),
+            Locale::En.of(S::BIND_NO_MOUSE)
         );
         assert_eq!(
-            missing.text(true, true),
-            "No other mouse found. Connect another mouse and retry."
+            missing.text(Locale::En, true),
+            Locale::En.of(S::BIND_NO_OTHER_MOUSE)
         );
         let BindingIssue::Error(raw) = &missing else {
             unreachable!();
         };
         assert_eq!(raw, "no eligible motion device");
         let unexpected = BindingIssue::Error("original backend diagnostic".into());
-        for english in [false, true] {
+        for locale in Locale::ALL {
             assert_eq!(
-                unexpected.text(english, false),
+                unexpected.text(locale, false),
                 "original backend diagnostic"
             );
-            for result in [
-                MotionResult::TimedOut,
-                MotionResult::DeviceRemoved,
-                MotionResult::Revoked,
+            for (result, expected) in [
+                (MotionResult::TimedOut, S::BIND_NO_MOVEMENT),
+                (MotionResult::DeviceRemoved, S::BIND_DISCONNECTED),
+                (MotionResult::Revoked, S::BIND_CANCELLED),
             ] {
                 let issue = BindingIssue::Motion(result);
-                assert!(
-                    issue
-                        .text(english, false)
-                        .contains(if english { "retry" } else { "重试" })
-                        || issue.text(english, false).contains("Retry")
-                );
+                assert_eq!(issue.text(locale, false), locale.of(expected));
             }
         }
     }
@@ -1862,14 +1767,14 @@ mod tests {
         };
         assert!(page.result_valid(Some(&status)));
         assert!(!page.expire_capture_result(&status, 0, false));
-        assert!(capture_failure_hint(Some(&status), false).is_none());
-        assert!(capture_failure_hint(Some(&status), true).is_none());
+        assert!(capture_failure_hint(Some(&status), Locale::Zh).is_none());
+        assert!(capture_failure_hint(Some(&status), Locale::En).is_none());
         let fault = crate::backend::AppStatus {
             ignored_after_limit: 1,
             ..status
         };
-        assert!(capture_failure_hint(Some(&fault), false).is_some());
-        assert!(capture_failure_hint(Some(&fault), true).is_some());
+        assert!(capture_failure_hint(Some(&fault), Locale::Zh).is_some());
+        assert!(capture_failure_hint(Some(&fault), Locale::En).is_some());
     }
     #[test]
     fn dpi_matches_reference_bounds_and_invalid_input_stays_invalid() {

@@ -1,53 +1,38 @@
 use crate::chart::labels::Unit;
+use crate::i18n::strings::shared;
+use crate::i18n::{Locale, strings::detail as S};
 use clicksync_chart::{
     Axis, Coordinate, Metric,
-    analysis::detail::{
-        DetailStatistics, HistogramStatistics, StatisticKind, StatisticUnit, StatisticValue,
-    },
+    analysis::detail::{DetailStatistics, HistogramStatistics, StatisticKind, StatisticUnit},
 };
 
-fn label(kind: StatisticKind, axis: Option<Axis>, english: bool) -> String {
-    use StatisticKind as K;
-    let (zh, en) = match kind {
-        K::Samples => ("有效样本数", "Valid samples"),
-        K::Mean => ("均值", "Mean"),
-        K::StandardDeviation => ("标准差", "Std. deviation"),
-        K::P05 => ("P5", "P5"),
-        K::P95 => ("P95", "P95"),
-        K::P99 => ("P99", "P99"),
-        K::Maximum => ("最大值", "Maximum"),
-        K::MeanAbsolute => ("平均绝对值", "Mean absolute"),
-        K::PeakAbsolute => ("绝对峰值", "Absolute peak"),
-        K::AbsoluteTravel => ("轴向总路程", "Axis travel"),
-        K::Span => ("坐标跨度", "Coordinate span"),
-        K::PathLength => ("累计路程", "Total travel"),
-        K::Width => ("横向覆盖", "X coverage"),
-        K::Height => ("纵向覆盖", "Y coverage"),
-        K::ModalRange => ("最高柱区间", "Modal bin"),
-        K::ModalShare => ("最高柱占比", "Modal share"),
-    };
-    let name = if english { en } else { zh };
+fn label(kind: StatisticKind, axis: Option<Axis>, locale: Locale) -> String {
+    let name = locale.of(S::statistic(kind));
     match axis {
         Some(axis) => format!("{} {name}", if axis == Axis::X { "X" } else { "Y" }),
         None => name.into(),
     }
 }
 
-fn value(value: Option<StatisticValue>, unit: StatisticUnit) -> String {
+fn value(
+    value: Option<clicksync_chart::analysis::detail::StatisticValue>,
+    unit: StatisticUnit,
+    locale: Locale,
+) -> String {
     let Some(value) = value else {
         return "—".into();
     };
-    let (display, symbol) = match unit {
+    let (display, symbol): (Option<Unit>, &'static str) = match unit {
         StatisticUnit::Number => (None, ""),
-        StatisticUnit::Counts => (Some(Unit::Count), "count"),
+        StatisticUnit::Counts => (Some(Unit::Count), locale.of(shared::UNIT_COUNT)),
         StatisticUnit::Milliseconds => (Some(Unit::Milliseconds), "ms"),
         StatisticUnit::Hertz => (Some(Unit::Hertz), "Hz"),
         StatisticUnit::MetersPerSecond => (Some(Unit::MetersPerSecond), "m/s"),
         StatisticUnit::Percent => (Some(Unit::Percent), "%"),
     };
     let text = match value {
-        StatisticValue::Integer(value) => value.to_string(),
-        StatisticValue::Scalar(value) => display
+        clicksync_chart::analysis::detail::StatisticValue::Integer(value) => value.to_string(),
+        clicksync_chart::analysis::detail::StatisticValue::Scalar(value) => display
             .unwrap_or(Unit::Count)
             .readout(Coordinate::Scalar(value)),
     };
@@ -62,22 +47,22 @@ pub(super) fn rows(
     statistics: &DetailStatistics,
     histogram: Option<HistogramStatistics>,
     metric: Metric,
-    english: bool,
+    locale: Locale,
 ) -> Vec<(String, String)> {
     let mut rows: Vec<_> = statistics
         .rows
         .iter()
         .map(|row| {
             (
-                label(row.kind, row.axis, english),
-                value(row.value, row.unit),
+                label(row.kind, row.axis, locale),
+                value(row.value, row.unit, locale),
             )
         })
         .collect();
     if let Some(histogram) = histogram {
         let unit = Unit::metric(metric);
         rows.push((
-            label(StatisticKind::ModalRange, None, english),
+            label(StatisticKind::ModalRange, None, locale),
             format!(
                 "{} {}",
                 unit.histogram_range(metric, histogram.modal_bin, histogram.last),
@@ -85,75 +70,92 @@ pub(super) fn rows(
             ),
         ));
         rows.push((
-            label(StatisticKind::ModalShare, None, english),
+            label(StatisticKind::ModalShare, None, locale),
             value(
-                Some(StatisticValue::Scalar(histogram.modal_share)),
+                Some(clicksync_chart::analysis::detail::StatisticValue::Scalar(
+                    histogram.modal_share,
+                )),
                 StatisticUnit::Percent,
+                locale,
             ),
         ));
     }
     rows
 }
 
-pub(super) fn explanation(metric: Metric, histogram: bool, english: bool) -> Option<&'static str> {
-    let (zh, en) = if histogram {
-        (
-            "按样本值统计，不使用柱高。",
-            "Summarizes sample values, not bar heights.",
-        )
-    } else {
-        match metric {
-            Metric::Trajectory | Metric::PathLength => (
-                "路程累加所选报告的位移。",
-                "Travel sums selected report deltas.",
-            ),
-            Metric::Velocity(_) | Metric::VelocityMagnitude | Metric::PathSpeed => (
-                "按滤波后的样本统计，非时长加权。",
-                "Filtered samples; not time-weighted.",
-            ),
-            Metric::IntervalTrend | Metric::Frequency | Metric::CountTrend(_) => {
-                ("统计平滑后的样本。", "Summarizes smoothed samples.")
-            }
-            Metric::RawFrequency => (
-                "逐报告 Hz 的均值，并非整体报告率。",
-                "Mean per-report Hz, not the overall report rate.",
-            ),
-            Metric::Count(_)
-            | Metric::DeltaMagnitude
-            | Metric::Cumulative(_)
-            | Metric::Interval => {
-                return None;
-            }
-        }
-    };
-    Some(if english { en } else { zh })
+pub(super) fn explanation(metric: Metric, histogram: bool, locale: Locale) -> Option<&'static str> {
+    S::explanation(metric, histogram).map(|text| locale.of(text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clicksync_chart::analysis::detail::StatisticValue;
 
     #[test]
     fn exact_integer_and_units_do_not_pass_through_float_conversion() {
         assert_eq!(
             value(
                 Some(StatisticValue::Integer(9_007_199_254_740_993)),
-                StatisticUnit::Counts
+                StatisticUnit::Counts,
+                Locale::En,
             ),
             "9007199254740993 count"
         );
         assert_eq!(
             value(
+                Some(StatisticValue::Integer(9_007_199_254_740_993)),
+                StatisticUnit::Counts,
+                Locale::Zh,
+            ),
+            format!("9007199254740993 {}", Locale::Zh.of(shared::UNIT_COUNT))
+        );
+        assert_eq!(
+            value(
                 Some(StatisticValue::Scalar(12.5)),
-                StatisticUnit::MetersPerSecond
+                StatisticUnit::MetersPerSecond,
+                Locale::En,
             ),
             "12.5 m/s"
         );
-        assert_eq!(value(None, StatisticUnit::Percent), "—");
+        assert_eq!(value(None, StatisticUnit::Percent, Locale::Zh), "—");
         assert_eq!(
-            label(StatisticKind::PeakAbsolute, Some(Axis::Y), false),
-            "Y 绝对峰值"
+            label(StatisticKind::PeakAbsolute, Some(Axis::Y), Locale::Zh),
+            format!(
+                "Y {}",
+                Locale::Zh.of(S::statistic(StatisticKind::PeakAbsolute))
+            )
         );
-        assert_eq!(label(StatisticKind::Mean, Some(Axis::X), true), "X Mean");
+        assert_eq!(
+            label(StatisticKind::Mean, Some(Axis::X), Locale::En),
+            "X Mean"
+        );
+    }
+
+    #[test]
+    fn every_statistic_has_text_in_both_languages() {
+        const KINDS: [StatisticKind; 16] = [
+            StatisticKind::Samples,
+            StatisticKind::Mean,
+            StatisticKind::StandardDeviation,
+            StatisticKind::P05,
+            StatisticKind::P95,
+            StatisticKind::P99,
+            StatisticKind::Maximum,
+            StatisticKind::MeanAbsolute,
+            StatisticKind::PeakAbsolute,
+            StatisticKind::AbsoluteTravel,
+            StatisticKind::Span,
+            StatisticKind::PathLength,
+            StatisticKind::Width,
+            StatisticKind::Height,
+            StatisticKind::ModalRange,
+            StatisticKind::ModalShare,
+        ];
+        for kind in KINDS {
+            let text = S::statistic(kind);
+            assert!(!text.zh.is_empty(), "{kind:?} has no Chinese name");
+            assert!(!text.en.is_empty(), "{kind:?} has no English name");
+        }
     }
 }

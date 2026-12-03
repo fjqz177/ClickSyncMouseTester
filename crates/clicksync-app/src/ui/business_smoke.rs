@@ -1,6 +1,7 @@
 use super::probe::{scenario, wait};
 use super::*;
 use crate::backend::CapturePhase;
+use crate::i18n::strings::sensitivity as S;
 use clicksync_capture::observation::MotionReport;
 use clicksync_core::{RawMouseMovementMode, RawMouseRecord};
 use gpui::private::anyhow::{anyhow, ensure};
@@ -169,8 +170,7 @@ async fn exercise(
                 host.business_input.binding_slot == Some(0)
                     && host.sensitivity.binding_issues[0].is_none()
                     && host.sensitivity.binding_issues[1].is_some()
-                    && host.sensitivity_binding_hint(0)
-                        == host.text("正在检测可用鼠标…", "Checking available mice…"),
+                    && host.sensitivity_binding_hint(0) == host.t(S::CHECKING_AVAILABLE_MICE),
                 "binding showed a movement prompt before its arm acknowledgement"
             );
             cx.notify();
@@ -187,11 +187,7 @@ async fn exercise(
     handle.update(cx, |_, _, cx| {
         let host = host.read(cx);
         ensure!(
-            host.sensitivity_binding_hint(0)
-                == host.text(
-                    "请只移动被复制鼠标，自动完成绑定",
-                    "Move only the reference mouse to bind it."
-                ),
+            host.sensitivity_binding_hint(0) == host.t(S::MOVE_ONLY_REFERENCE),
             "armed binding did not explain which mouse to move"
         );
         Ok::<_, gpui::private::anyhow::Error>(())

@@ -1,3 +1,6 @@
+use crate::i18n::strings::calibration as S;
+use crate::i18n::strings::shared;
+
 use super::*;
 use clicksync_chart::analysis::calibration::CalibrationFrame;
 
@@ -133,7 +136,7 @@ impl GpuiHost {
             Ok(_) => self.control_error = None,
             Err(error) => {
                 self.lock.release();
-                self.control_error = Some(error);
+                self.control_error = Some(Issue::Diagnostic(error));
             }
         }
         self.observe_capture();
@@ -178,52 +181,35 @@ impl GpuiHost {
     pub(super) fn calibration_hint(&self) -> &'static str {
         let frame = self.calibration.frame.as_deref();
         if self.calibration.disconnected {
-            return self.text(
-                "当前鼠标已断开；点击继续，同一鼠标保留测量，更换鼠标将重新计数。",
-                "Mouse disconnected. Click to resume; the same mouse retains its measurement, a different mouse starts fresh.",
-            );
+            return self.t(S::MOUSE_DISCONNECTED);
         }
         if frame.is_some_and(|frame| frame.recommended_angle.is_some()) {
             return if self.lock.locked() {
-                self.text("平均补偿角已可用：结合笔间波动和左右差判断是否可重复；右键暂停。",
-                    "Mean correction is ready. Check stroke spread and left/right difference for repeatability; right click pauses.")
+                self.t(S::MEAN_CORRECTION_READY)
             } else {
-                self.text("平均补偿角已保留：点击继续；更换鼠标会重新计数，应用设置后请重置复测。",
-                    "Mean correction retained. Click to resume; a different mouse starts fresh. Reset after applying the setting.")
+                self.t(S::MEAN_CORRECTION_RETAINED)
             };
         }
         if self.lock.locked() {
             if self.calibration.device_changed {
-                return self.text(
-                    "已更换测量鼠标，正在重新计数；保持日常握姿自然横扫。",
-                    "A different mouse was selected. Measurement restarted; swipe naturally with your normal grip.",
-                );
+                return self.t(S::DIFFERENT_MOUSE_SELECTED);
             }
             if frame.is_some_and(|frame| frame.has_data) || self.business_input.first.is_some() {
-                self.text("测量中：移动当前测量鼠标左右来回滑动至少 30 次。右键暂停。",
-                    "Measuring: move the current measurement mouse left and right at least 30 times. Right click pauses.")
+                self.t(S::MEASURING)
             } else {
-                self.text("已锁定：等待任意鼠标产生第一条位移来开始测量。右键暂停。",
-                    "Locked and waiting for the first movement from any mouse to begin measuring. Right click pauses.")
+                self.t(S::LOCKED_WAITING_FIRST)
             }
         } else if frame.is_some_and(|frame| frame.has_data) {
-            self.text(
-                "已暂停：点击继续；同一鼠标保留测量，更换鼠标将重新计数。",
-                "Paused. Click to resume; the same mouse retains its measurement, a different mouse starts fresh.",
-            )
+            self.t(S::PAUSED)
         } else if self
             .runtime
             .borrow()
             .status()
             .is_none_or(|status| status.devices.is_empty())
         {
-            self.text(
-                "未检测到可用鼠标，连接任意鼠标后再开始传感器角度校准。",
-                "No mouse is currently available, so angle calibration cannot start.",
-            )
+            self.t(S::MOUSE_CURRENTLY_AVAILABLE)
         } else {
-            self.text("点击测量区域开始并锁定光标；锁定后移动任意鼠标开始测量。",
-                "Click the measurement field to lock the cursor, then move any mouse to begin measuring.")
+            self.t(S::CLICK_MEASUREMENT_FIELD)
         }
     }
     fn calibration_quality(&self) -> String {
@@ -233,7 +219,7 @@ impl GpuiHost {
                 .status()
                 .filter(|status| status.generation >= self.page_generation)
                 .as_ref(),
-            self.settings.english,
+            self.locale(),
         ) {
             return quality;
         }
@@ -245,19 +231,13 @@ impl GpuiHost {
         else {
             return String::new();
         };
-        let (zh, en) = quality_message(frame.quality_reason);
-        let message = self.text(zh, en);
-        if self.settings.english {
-            format!(
-                "Accepted {} · Rejected {} — {message}",
-                frame.accepted_strokes, frame.rejected_strokes
-            )
-        } else {
-            format!(
-                "有效笔画 {} · 未采用 {} — {message}",
-                frame.accepted_strokes, frame.rejected_strokes
-            )
-        }
+        let message = self.t(S::quality(frame.quality_reason));
+        S::stroke_counts(
+            self.locale(),
+            frame.accepted_strokes,
+            frame.rejected_strokes,
+            message,
+        )
     }
     pub(super) fn render_calibration(
         &mut self,
@@ -283,16 +263,13 @@ impl GpuiHost {
                         div()
                             .text_size(px(26.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.text("找到自然的水平线", "Find your natural horizontal")),
+                            .child(self.t(S::FIND_YOUR_NATURAL_HORIZONTAL)),
                     )
                     .child(
                         div()
                             .text_size(px(13.0))
                             .text_color(rgb(palette.muted))
-                            .child(self.text(
-                                "保持日常握姿，左右往返移动鼠标。",
-                                "Use your normal grip and move the mouse side to side.",
-                            )),
+                            .child(self.t(S::USE_NORMAL_GRIP)),
                     ),
             )
             .child(
@@ -305,7 +282,7 @@ impl GpuiHost {
                         div()
                             .text_size(px(12.0))
                             .text_color(rgb(palette.muted))
-                            .child(self.text("平均补偿角", "Mean correction")),
+                            .child(self.t(S::MEAN_CORRECTION)),
                     )
                     .child(
                         div()
@@ -326,12 +303,12 @@ impl GpuiHost {
                             "calibration-copy",
                             if recommended.is_some() && self.calibration.copied_angle == recommended
                             {
-                                self.text("已复制", "Copied")
+                                self.t(shared::COPIED)
                             } else {
-                                self.text("复制角度", "Copy angle")
+                                self.t(S::COPY_ANGLE)
                             },
                             palette,
-                            self.settings.english,
+                            self.settings.locale,
                             recommended.is_some(),
                             recommended.is_some(),
                         )
@@ -348,9 +325,9 @@ impl GpuiHost {
                     .child(
                         design::button(
                             "calibration-reset",
-                            self.text("重新测量", "Reset"),
+                            self.t(S::RESET),
                             palette,
-                            self.settings.english,
+                            self.settings.locale,
                             false,
                             frame.as_ref().is_some_and(|frame| frame.has_data)
                                 || self.lock.locked(),
@@ -379,23 +356,20 @@ impl GpuiHost {
             .py(px(16.0))
             .border_b_1()
             .border_color(rgb(palette.hairline));
-        for (zh, en, value) in [
+        for (label, value) in [
             (
-                "往返进度",
-                "Swipes",
+                S::SWIPES,
                 format!("{} / 30", frame.as_ref().map_or(0, |f| f.swipe_count)),
             ),
             (
-                "左右差",
-                "L/R difference",
+                S::LR_DIFFERENCE,
                 frame
                     .as_ref()
                     .and_then(|f| f.direction_difference_degrees)
                     .map_or("--".into(), |v| format!("{v:.1}°")),
             ),
             (
-                "笔间波动",
-                "Stroke SD",
+                S::STROKE_SD,
                 frame
                     .as_ref()
                     .and_then(|f| f.stroke_spread_degrees)
@@ -413,7 +387,7 @@ impl GpuiHost {
                             .flex_shrink_0()
                             .text_size(px(13.0))
                             .text_color(rgb(palette.muted))
-                            .child(self.text(zh, en)),
+                            .child(self.t(label)),
                     )
                     .child(
                         div()
@@ -536,10 +510,7 @@ impl GpuiHost {
                     .flex_shrink_0()
                     .text_size(px(12.0))
                     .text_color(rgb(palette.muted))
-                    .child(self.text(
-                        "初测前将旋转归零、关闭角度吸附并固定 DPI。核对驱动正负方向，应用后重置复测剩余偏角。",
-                        "Start with rotation at zero, angle snapping off and fixed DPI. Check your driver's sign convention; reset and remeasure after applying.",
-                    )),
+                    .child(self.t(S::START_ROTATION_ZERO)),
             )
             .when(empty, |surface| {
                 surface.child(
@@ -557,30 +528,24 @@ impl GpuiHost {
                                 .text_size(px(22.0))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(if !available {
-                                    self.text("连接鼠标后开始", "Connect a mouse to begin")
+                                    self.t(S::CONNECT_A_MOUSE_TO_BEGIN)
                                 } else if locked {
-                                    self.text("左右移动鼠标", "Move the mouse side to side")
+                                    self.t(S::MOVE_THE_MOUSE_SIDE_TO_SIDE)
                                 } else {
-                                    self.text("点击这里开始校准", "Click here to calibrate")
+                                    self.t(S::CLICK_HERE_TO_CALIBRATE)
                                 }),
                         )
                         .child(
                             div()
                                 .text_size(px(14.0))
                                 .text_color(rgb(palette.muted))
-                                .child(self.text(
-                                    "自然横扫至少 30 次，弧线也可以参与测量。",
-                                    "Make at least 30 natural swipes. Gentle arcs are welcome.",
-                                )),
+                                .child(self.t(S::MAKE_30_SWIPES)),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(rgb(palette.muted))
-                                .child(self.text(
-                                    "右键或 Esc 暂停 · 点击继续",
-                                    "Right click or Esc to pause · Click to resume",
-                                )),
+                                .child(self.t(S::RIGHT_CLICK_ESC)),
                         ),
                 )
             })
@@ -624,72 +589,20 @@ impl GpuiHost {
     }
 }
 
-fn quality_message(reason: &str) -> (&'static str, &'static str) {
-    match reason {
-        "InsufficientProgress" => (
-            "继续补充自然横扫；次数是最低采集量，不代表测量精度。",
-            "Add more natural swipes. The count is a minimum sample size, not a precision guarantee.",
-        ),
-        "Imbalance" => (
-            "左右两侧都需要足够的有效笔画。",
-            "Both directions need enough accepted strokes.",
-        ),
-        "DirectionMismatch" => (
-            "左右方向差较大，平均角只是折中，无法同时对齐两侧。",
-            "Left and right directions differ. The mean is a compromise and cannot align both sides.",
-        ),
-        "HighDispersion" => (
-            "每笔方向变化较大，单一角度的代表性有限；保持日常握姿复测。",
-            "Stroke directions vary. One angle may not represent your motion; repeat with your normal grip.",
-        ),
-        "TooManyOutliers" => (
-            "部分笔画方向不同；波动统计保留这些笔画，请检查握姿或动作幅度是否变化。",
-            "Some strokes have different directions; they remain in the spread statistic. Check grip or range changes.",
-        ),
-        "HighRejection" => (
-            "未采用的笔画较多；使用足够幅度的自然横扫，检查采集是否正常。",
-            "Many strokes were rejected. Use sufficiently wide natural swipes and check capture.",
-        ),
-        "Good" => (
-            "结合左右差与笔间波动判断重复性；笔间波动是方向内标准差，不是误差范围。",
-            "Check L/R difference and stroke SD for repeatability. SD is within-direction variation, not an error bound.",
-        ),
-        _ => ("正在记录自然横扫。", "Recording natural swipes."),
-    }
-}
-
-fn capture_quality(status: Option<&crate::backend::AppStatus>, english: bool) -> Option<String> {
+fn capture_quality(status: Option<&crate::backend::AppStatus>, locale: Locale) -> Option<String> {
     let status = status?;
     let dropped = status.overflow;
     if dropped > 0 {
-        return Some(if english {
-            format!(
-                "The capture queue overflowed and dropped {dropped} packets. This result may be distorted by tool-side pressure, so reset and measure again."
-            )
-        } else {
-            format!(
-                "采集队列曾溢出并丢弃 {dropped} 个包；当前结果可能被工具侧压力影响，建议重置后重测。"
-            )
-        });
+        return Some(S::queue_overflow(locale, dropped));
     }
     if !capture_incomplete(status) {
         return None;
     }
     if status.capture_fault == Some(crate::backend::CaptureFault::DeviceDisconnected) {
-        return Some(if english {
-            "Mouse connection interrupted. This result is incomplete. Reconnect the mouse, then reset and measure again."
-        } else {
-            "鼠标连接已中断，本次结果不完整。请重新连接鼠标，重置后重新测量。"
-        }.to_owned());
+        return Some(locale.of(S::RESULT_DISCONNECTED).to_owned());
     }
-    let error = localized_capture_error(capture_status_error(status)?, english);
-    Some(if english {
-        format!(
-            "Capture failed or data is incomplete. This result is not reliable; reset and measure again. {error}"
-        )
-    } else {
-        format!("采集失败或数据不完整，当前结果不可靠；请重置后重测。{error}")
-    })
+    let error = capture_status_error(status)?.text(locale);
+    Some(S::result_unreliable(locale, &error))
 }
 
 fn trace_target(frame: Option<&CalibrationFrame>, width: f64, height: f64) -> [f64; 3] {
@@ -773,13 +686,25 @@ mod tests {
     #[test]
     fn calibration_warnings_describe_directions_and_spread() {
         assert!(
-            quality_message("DirectionMismatch")
-                .1
+            Locale::En
+                .of(S::quality("DirectionMismatch"))
                 .contains("compromise")
         );
-        assert!(quality_message("HighDispersion").1.contains("normal grip"));
-        assert!(quality_message("HighRejection").1.contains("rejected"));
-        assert!(quality_message("Good").1.contains("not an error bound"));
+        assert!(
+            Locale::En
+                .of(S::quality("HighDispersion"))
+                .contains("normal grip")
+        );
+        assert!(
+            Locale::En
+                .of(S::quality("HighRejection"))
+                .contains("rejected")
+        );
+        assert!(
+            Locale::En
+                .of(S::quality("Good"))
+                .contains("not an error bound")
+        );
     }
 
     #[test]
@@ -790,31 +715,28 @@ mod tests {
             error: Some("retention limit reached".into()),
             ..AppStatus::default()
         };
-        assert!(
-            capture_quality(Some(&status), true)
-                .unwrap()
-                .contains("retention limit reached")
+        assert_eq!(
+            capture_quality(Some(&status), Locale::En).unwrap(),
+            S::result_unreliable(Locale::En, "retention limit reached")
         );
-        assert!(
-            capture_quality(Some(&status), false)
-                .unwrap()
-                .contains("不可靠")
+        assert_eq!(
+            capture_quality(Some(&status), Locale::Zh).unwrap(),
+            S::result_unreliable(Locale::Zh, "retention limit reached")
         );
         status.error = None;
-        assert!(capture_quality(Some(&status), true).is_some());
+        assert!(capture_quality(Some(&status), Locale::En).is_some());
         status.phase = CapturePhase::Paused;
-        assert!(capture_quality(Some(&status), true).is_some());
+        assert!(capture_quality(Some(&status), Locale::En).is_some());
         status.complete = true;
-        assert!(capture_quality(Some(&status), true).is_none());
+        assert!(capture_quality(Some(&status), Locale::En).is_none());
         status.error = Some("device selection was rejected".into());
-        assert!(capture_quality(Some(&status), true).is_none());
+        assert!(capture_quality(Some(&status), Locale::En).is_none());
         status.overflow = 7;
-        assert!(
-            capture_quality(Some(&status), true)
-                .unwrap()
-                .contains("dropped 7 packets")
+        assert_eq!(
+            capture_quality(Some(&status), Locale::En).unwrap(),
+            S::queue_overflow(Locale::En, 7)
         );
-        assert!(capture_quality(None, true).is_none());
+        assert!(capture_quality(None, Locale::En).is_none());
     }
 
     #[test]
@@ -826,11 +748,11 @@ mod tests {
             error: Some("changed backend diagnostic wording".into()),
             ..Default::default()
         };
-        for english in [false, true] {
-            let message = capture_quality(Some(&status), english).unwrap();
+        for locale in Locale::ALL {
+            let message = capture_quality(Some(&status), locale).unwrap();
             assert!(!message.contains("selected input device disconnected"));
             assert!(!message.contains("changed backend diagnostic wording"));
-            assert!(message.contains(if english { "Reconnect" } else { "重新连接" }));
+            assert_eq!(message, locale.of(S::RESULT_DISCONNECTED));
         }
     }
     #[test]

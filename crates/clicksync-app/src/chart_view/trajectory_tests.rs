@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::Locale;
 use crate::{
     backend::{CapturePhase, SessionPrefix},
     chart::{ChartRequest, ChartWorker, ViewMode},
@@ -166,7 +167,7 @@ fn source_replacement_releases_the_fixed_view_and_pause_does_not_connect_segment
     assert_eq!(samples.len(), 4);
     assert_ne!(samples[1].segment_id, samples[2].segment_id);
     let mut view = ChartView::new(first).unwrap();
-    view.set_theme(true, false);
+    view.set_theme(true, Locale::Zh);
     view.enable_trajectory();
     let frozen = viewport(-1000.0, -1000.0, 2000.0, 2000.0);
     view.set_viewport(frozen, true);
@@ -325,7 +326,7 @@ fn focus_restores_both_axes_after_manual_zoom_even_from_a_follow_request() {
     result.datasets[0].plot_bounds[1] = 5000.0;
     let expected = result.focus_workspace_viewport(1).unwrap();
     let mut view = ChartView::new(source).unwrap();
-    view.set_theme(false, false);
+    view.set_theme(false, Locale::Zh);
     assert!(view.viewport().origin.x.value() > 1000.0);
     view.set_viewport(viewport(600.0, -1_000_000.0, 57.0, 2_000_000.0), true);
     view.fit_focus();

@@ -1,5 +1,7 @@
 use crate::chart_view::{ChartView, ChartViewReport};
 use crate::gpui_bridge::{BridgeReport, GpuiBridge, SurfaceMetrics};
+use crate::i18n::strings::shared as S;
+use crate::i18n::{Issue, Loc, Locale};
 use crate::product::{AnalysisRequest, DomainWorker, METRICS, Page, Settings};
 use crate::product_files::{FileRequest, FileResult, FileWorker, QuerySummary};
 mod brand_assets;
@@ -207,8 +209,8 @@ struct GpuiHost {
     capture_diagnostics: Option<crate::backend::diagnostics::CaptureDiagnostics>,
     target: Option<crate::chart::ChartRequest>,
     next_request: u64,
-    control_error: Option<String>,
-    backend_error: Option<String>,
+    control_error: Option<Issue>,
+    backend_error: Option<Issue>,
     page: Page,
     settings: Settings,
     selected: Vec<u32>,
@@ -235,7 +237,7 @@ struct GpuiHost {
     parameter_version: u64,
     view: crate::chart::ViewMode,
     file_busy: bool,
-    file_message: Option<String>,
+    file_message: Option<Issue>,
     imported: Option<(Arc<clicksync_core::SessionSnapshot>, Option<f64>)>,
     comparison: Option<(Arc<clicksync_core::SessionSnapshot>, Option<f64>)>,
     comparison_chart: Option<Rc<RefCell<ChartView>>>,
@@ -393,7 +395,7 @@ impl GpuiHost {
         let lock = match crate::capture_lock::CaptureLock::for_window(window) {
             Ok(lock) => lock,
             Err(error) => {
-                control_error = Some(error);
+                control_error = Some(error.to_string());
                 crate::capture_lock::CaptureLock::default()
             }
         };
@@ -406,7 +408,7 @@ impl GpuiHost {
             capture_diagnostics: None,
             target: None,
             next_request: 1,
-            control_error,
+            control_error: control_error.map(Issue::Diagnostic),
             backend_error: None,
             page: Page::Performance,
             settings,
@@ -480,7 +482,10 @@ impl GpuiHost {
                     );
                     self.capture_diagnostics = Some(logger);
                 }
-                Err(error) => self.control_error = Some(format!("capture diagnostics: {error}")),
+                Err(error) => {
+                    self.control_error =
+                        Some(Issue::Diagnostic(format!("capture diagnostics: {error}")));
+                }
             }
         }
     }
@@ -497,7 +502,7 @@ impl GpuiHost {
         let mut changed = self.take_file_result(events.file.take());
         changed |= self.business_events(&mut events);
         if let Some(error) = events.settings_error.take() {
-            self.control_error = Some(error);
+            self.control_error = Some(Issue::Diagnostic(error));
             changed = true;
         }
         if self.was_active != window.is_window_active() {
@@ -554,7 +559,7 @@ impl GpuiHost {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.control_error = Some(error);
+                    self.control_error = Some(Issue::Diagnostic(error));
                     self.lock.release();
                 }
             }
@@ -566,7 +571,7 @@ impl GpuiHost {
                 self.keys.reset_transient();
                 changed = true;
             } else if let Err(error) = self.lock.confine() {
-                self.control_error = Some(error);
+                self.control_error = Some(Issue::Diagnostic(error));
                 self.capture_command("pause");
             }
         }
@@ -853,7 +858,7 @@ impl GpuiHost {
             backend.set_capture_permitted(false);
         }
         if matches!(action, "start" | "resume") && !self.was_active {
-            self.control_error = Some("请先激活 ClickSync 窗口".into());
+            self.control_error = Some(Issue::Prose(crate::i18n::strings::errors::WINDOW_INACTIVE));
             return;
         }
         let status = backend.state();
@@ -865,18 +870,19 @@ impl GpuiHost {
                 ControlCommand::Stop
             };
             if let Err(error) = backend.enqueue(command) {
-                self.control_error = Some(error);
+                self.control_error = Some(Issue::Diagnostic(error));
             }
             return;
         }
         let command = match action {
             "start" => {
                 if self.selected.is_empty() {
-                    self.control_error = Some("没有可用的鼠标设备".into());
+                    self.control_error = Some(Issue::Prose(crate::i18n::strings::errors::NO_MOUSE));
                     return;
                 }
                 if self.page == Page::Sensitivity && self.selected.len() != 2 {
-                    self.control_error = Some("灵敏度匹配需要选择两只不同鼠标".into());
+                    self.control_error =
+                        Some(Issue::Prose(crate::i18n::strings::errors::NEED_TWO_MICE));
                     return;
                 }
                 if status.phase == crate::backend::CapturePhase::Collecting {
@@ -920,7 +926,7 @@ impl GpuiHost {
             && self.page != Page::Sensitivity
             && let Err(error) = self.lock.acquire()
         {
-            self.control_error = Some(error);
+            self.control_error = Some(Issue::Diagnostic(error));
             return;
         }
         if action == "start" || action == "resume" {
@@ -962,7 +968,7 @@ impl GpuiHost {
                 if let Some(backend) = &runtime.borrow().backend {
                     backend.set_capture_permitted(false);
                 }
-                self.control_error = Some(error);
+                self.control_error = Some(Issue::Diagnostic(error));
                 self.lock.release();
             }
         }
@@ -1009,12 +1015,12 @@ impl GpuiHost {
         self.observe_capture();
     }
 
-    fn text(&self, chinese: &'static str, english: &'static str) -> &'static str {
-        if self.settings.english {
-            english
-        } else {
-            chinese
-        }
+    /// Every view reads copy through here, so nothing stores translated text.
+    fn t(&self, text: Loc) -> &'static str {
+        self.locale().of(text)
+    }
+    fn locale(&self) -> Locale {
+        self.settings.locale
     }
     fn changed_parameters(&mut self) {
         self.parameter_version += 1;
@@ -1139,7 +1145,7 @@ impl GpuiHost {
                 }
             }
             navigation::Action::Language if self.menu.accepts_input() => {
-                self.settings.english = !self.settings.english;
+                self.settings.locale = self.settings.locale.toggled();
                 self.save_settings();
             }
             navigation::Action::Theme if self.menu.accepts_input() => {
@@ -1184,14 +1190,16 @@ impl GpuiHost {
                 | FileResult::Duplicate { .. }
                 | FileResult::ConvertedRange { .. },
             ) => {}
-            Ok(FileResult::Saved(path)) => self.file_message = Some(path.display().to_string()),
+            Ok(FileResult::Saved(path)) => {
+                self.file_message = Some(Issue::Diagnostic(path.display().to_string()))
+            }
             Ok(FileResult::Query(query)) => {
                 if self.query_request == Some(query.request_id) {
                     self.query = Some(query);
                 }
                 self.query_request = None;
             }
-            Err(error) => self.control_error = Some(error),
+            Err(error) => self.control_error = Some(Issue::Diagnostic(error)),
         }
         true
     }
@@ -1200,10 +1208,7 @@ impl GpuiHost {
             return;
         }
         if self.selected.len() != 2 {
-            self.control_error = Some(
-                self.text("请选择两只不同鼠标", "Select two different mice")
-                    .into(),
-            );
+            self.control_error = Some(Issue::Prose(S::SELECT_TWO_DIFFERENT_MICE));
             return;
         }
         if self
@@ -1289,10 +1294,7 @@ impl GpuiHost {
                 return;
             }
             let Ok(value) = text.parse::<f64>() else {
-                self.control_error = Some(
-                    self.text("请输入有效的正数", "Enter a valid positive number")
-                        .into(),
-                );
+                self.control_error = Some(Issue::Prose(S::ENTER_A_VALID_POSITIVE_NUMBER));
                 let value = self.edit_value(index);
                 self.editors[index].update(cx, |field, cx| field.set_value(&value, cx));
                 return;
@@ -1301,13 +1303,7 @@ impl GpuiHost {
                 || value <= 0.0
                 || ((index < 2 || index == 6) && (value.fract() != 0.0 || value > i32::MAX as f64))
             {
-                self.control_error = Some(
-                    self.text(
-                        "请输入有效的正数；DPI 必须为整数",
-                        "Enter a positive number; DPI must be an integer",
-                    )
-                    .into(),
-                );
+                self.control_error = Some(Issue::Prose(S::ENTER_POSITIVE_NUMBER));
                 let value = self.edit_value(index);
                 self.editors[index].update(cx, |field, cx| field.set_value(&value, cx));
                 return;
@@ -1612,24 +1608,30 @@ fn capture_incomplete(status: &crate::backend::AppStatus) -> bool {
         || status.ignored_after_limit > 0
 }
 
-fn capture_status_error(status: &crate::backend::AppStatus) -> Option<&str> {
-    status
-        .error
-        .as_deref()
-        .filter(|error| !error.is_empty())
-        .or_else(|| {
-            if status.phase == crate::backend::CapturePhase::Faulted {
-                Some("Capture failed; reset and measure again.")
-            } else if capture_incomplete(status) {
-                Some("Capture data is incomplete; reset and measure again.")
-            } else {
-                None
-            }
-        })
+/// The fault decides the prose; only otherwise-unclassified text stays a raw
+/// diagnostic, so a backend wording change can never break localization.
+fn capture_status_error(status: &crate::backend::AppStatus) -> Option<Issue> {
+    use crate::backend::CaptureFault;
+    use crate::i18n::strings::errors;
+    if let Some(text) = status.error.as_deref().filter(|error| !error.is_empty()) {
+        return Some(match status.capture_fault {
+            Some(CaptureFault::DeviceDisconnected) => Issue::Prose(errors::DEVICE_DISCONNECTED),
+            Some(CaptureFault::QueueOverflow) => Issue::Prose(errors::QUEUE_OVERFLOW),
+            Some(CaptureFault::Incomplete) => Issue::Prose(errors::INCOMPLETE),
+            Some(CaptureFault::Other) | None => Issue::Diagnostic(text.to_owned()),
+        });
+    }
+    if status.phase == crate::backend::CapturePhase::Faulted {
+        Some(Issue::Prose(errors::CAPTURE_FAILED))
+    } else if capture_incomplete(status) {
+        Some(Issue::Prose(errors::INCOMPLETE))
+    } else {
+        None
+    }
 }
 
 fn update_backend_error(
-    error: &mut Option<String>,
+    error: &mut Option<Issue>,
     status: &crate::backend::AppStatus,
     minimum_generation: u64,
 ) -> bool {
@@ -1637,75 +1639,28 @@ fn update_backend_error(
         && status.capture_fault != Some(crate::backend::CaptureFault::DeviceDisconnected))
     .then(|| capture_status_error(status))
     .flatten();
-    if error.as_deref() == next {
+    if error == &next {
         return false;
     }
-    *error = next.map(str::to_owned);
+    *error = next;
     true
 }
 
-fn localized_capture_error(error: &str, english: bool) -> &str {
-    match (error, english) {
-        ("selected input device disconnected", false) => "鼠标连接已中断，请重新连接后开始新测量。",
-        ("selected input device disconnected", true) => {
-            "Mouse connection interrupted. Reconnect it and start a new measurement."
-        }
-        ("Capture failed; reset and measure again.", false) => "采集已停止，请重置后重新测量。",
-        ("Capture data is incomplete; reset and measure again.", false)
-        | ("capture queue overflow; received prefix is incomplete", false)
-        | ("capture stop reports an incomplete received prefix", false) => {
-            "本次数据不完整，请重新开始测量。"
-        }
-        _ => error,
-    }
-}
-
 fn localized_ui_error(
-    control: &Option<String>,
-    backend: &Option<String>,
-    english: bool,
+    control: &Option<Issue>,
+    backend: &Option<Issue>,
+    locale: Locale,
 ) -> Option<String> {
-    let control = control
-        .as_deref()
-        .map(|error| localized_capture_error(error, english));
-    let backend = backend
-        .as_deref()
-        .map(|error| localized_capture_error(error, english));
+    let control = control.as_ref().map(|issue| issue.text(locale));
+    let backend = backend.as_ref().map(|issue| issue.text(locale));
     match (control, backend) {
         (Some(control), Some(backend)) if control != backend => {
             Some(format!("{control}\n{backend}"))
         }
-        (Some(error), _) | (_, Some(error)) => Some(error.to_owned()),
+        (Some(error), _) | (_, Some(error)) => Some(error),
         _ => None,
     }
 }
-fn localized_state(value: &str, english: bool) -> &str {
-    if english {
-        return value;
-    }
-    match value {
-        "Empty" => "就绪",
-        "Collecting" => "采集中",
-        "Paused" => "已暂停",
-        "Stopped" => "已停止",
-        "Faulted" => "采集失败",
-        "Stabilizing" => "稳定确认",
-        "None" => "—",
-        "Excellent" => "优秀",
-        "Good" => "良好",
-        "Fair" => "一般",
-        "Poor" => "较差",
-        "Timeout" => "超时",
-        "TooFast" => "移动过快",
-        "InsufficientPackets" => "数据包不足",
-        "Unsynchronized" => "两只鼠标未同步",
-        "ExcessiveCurvature" => "路径弯曲过大",
-        "DirectionMismatch" => "方向不一致",
-        "PathShapeMismatch" => "路径形状不一致",
-        _ => value,
-    }
-}
-
 #[derive(Default, Serialize)]
 struct WindowSmokeReport {
     frame_count: u64,
@@ -1868,33 +1823,40 @@ mod capture_error_tests {
             ..Default::default()
         };
         let mut backend = None;
-        let control = Some("same diagnostic".to_owned());
+        let control_text = "same diagnostic".to_owned();
+        let control = Some(Issue::Diagnostic(control_text.clone()));
         assert!(!update_backend_error(&mut backend, &healthy, 0));
         let mut fault = AppStatus {
             phase: CapturePhase::Faulted,
-            error: control.clone(),
+            error: Some(control_text.clone()),
             ..healthy.clone()
         };
         assert!(update_backend_error(&mut backend, &fault, 0));
-        assert_eq!(localized_ui_error(&control, &backend, true), control);
+        assert_eq!(
+            localized_ui_error(&control, &backend, Locale::En),
+            Some(control_text.clone())
+        );
         assert!(!update_backend_error(&mut backend, &fault, 0));
         assert!(update_backend_error(&mut backend, &healthy, 0));
-        assert_eq!(localized_ui_error(&control, &backend, true), control);
+        assert_eq!(
+            localized_ui_error(&control, &backend, Locale::En),
+            Some(control_text.clone())
+        );
         // A successful ACK can clear control text before the old owner state retires.
         assert!(update_backend_error(&mut backend, &fault, 0));
-        assert!(localized_ui_error(&None, &backend, true).is_some());
+        assert!(localized_ui_error(&None, &backend, Locale::En).is_some());
         assert!(update_backend_error(&mut backend, &healthy, 0));
-        assert!(localized_ui_error(&None, &backend, true).is_none());
+        assert!(localized_ui_error(&None, &backend, Locale::En).is_none());
         fault.error = Some("new capture fault".into());
         assert!(update_backend_error(&mut backend, &fault, 0));
         assert_eq!(
-            localized_ui_error(&control, &backend, true).as_deref(),
+            localized_ui_error(&control, &backend, Locale::En).as_deref(),
             Some("same diagnostic\nnew capture fault")
         );
-        assert_eq!(control.as_deref(), Some("same diagnostic"));
+        assert_eq!(control, Some(Issue::Diagnostic("same diagnostic".into())));
         fault.error = None;
         assert!(update_backend_error(&mut backend, &fault, 0));
-        assert!(backend.unwrap().contains("Capture failed"));
+        assert!(backend.unwrap().text(Locale::En).contains("Capture failed"));
     }
 
     #[test]
@@ -1908,14 +1870,24 @@ mod capture_error_tests {
         };
         let mut error = None;
         assert!(update_backend_error(&mut error, &fault, 7));
-        assert_eq!(error, fault.error);
+        assert_eq!(
+            error,
+            Some(Issue::Diagnostic(
+                "selected input device disconnected".into()
+            ))
+        );
         assert!(update_backend_error(&mut error, &fault, 8));
         assert!(error.is_none());
         assert!(!update_backend_error(&mut error, &fault, 8));
         assert!(!fault.complete && capture_incomplete(&fault));
         fault.generation = 8;
         assert!(update_backend_error(&mut error, &fault, 8));
-        assert_eq!(error, fault.error);
+        assert_eq!(
+            error,
+            Some(Issue::Diagnostic(
+                "selected input device disconnected".into()
+            ))
+        );
     }
 
     #[test]
@@ -1927,28 +1899,36 @@ mod capture_error_tests {
             error: Some("changed backend diagnostic wording".into()),
             ..Default::default()
         };
-        let mut backend = Some("previous fault".to_owned());
+        let mut backend = Some(Issue::Diagnostic("previous fault".to_owned()));
         assert!(update_backend_error(&mut backend, &fault, 7));
         assert!(backend.is_none());
         assert!(capture_incomplete(&fault));
-        let unrelated =
-            Some("independent file failure\nselected input device disconnected".to_owned());
-        for english in [false, true] {
-            assert!(localized_ui_error(&None, &backend, english).is_none());
-            assert_eq!(localized_ui_error(&unrelated, &backend, english), unrelated);
+        let unrelated_text = "independent file failure\nselected input device disconnected";
+        let unrelated = Some(Issue::Diagnostic(unrelated_text.to_owned()));
+        for locale in Locale::ALL {
+            assert!(localized_ui_error(&None, &backend, locale).is_none());
+            assert_eq!(
+                localized_ui_error(&unrelated, &backend, locale),
+                Some(unrelated_text.to_owned())
+            );
         }
         let mut unclassified = fault;
         unclassified.capture_fault = Some(crate::backend::CaptureFault::Other);
         assert!(update_backend_error(&mut backend, &unclassified, 7));
-        assert_eq!(backend, unclassified.error);
+        assert_eq!(
+            backend,
+            Some(Issue::Diagnostic(
+                "changed backend diagnostic wording".into()
+            ))
+        );
         assert_eq!(
             localized_ui_error(
                 &None,
-                &Some("Capture failed; reset and measure again.".into()),
-                false
+                &Some(Issue::Prose(crate::i18n::strings::errors::CAPTURE_FAILED)),
+                Locale::Zh
             )
             .as_deref(),
-            Some("采集已停止，请重置后重新测量。")
+            Some(Locale::Zh.of(crate::i18n::strings::errors::CAPTURE_FAILED))
         );
     }
 }

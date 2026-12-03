@@ -366,7 +366,7 @@ fn every_detail_metric_and_supported_histogram_has_semantic_frozen_statistics_on
     let worker = ChartWorker::spawn();
     let prefix = input();
     let mut id = 100;
-    for (index, (metric, _, _)) in clicksync_app::product::METRICS.iter().enumerate() {
+    for (index, (metric, _)) in clicksync_app::product::METRICS.iter().enumerate() {
         for histogram in [false, true] {
             if histogram && (matches!(metric, Metric::Trajectory) || index == 18) {
                 continue;
