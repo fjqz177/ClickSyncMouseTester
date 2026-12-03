@@ -235,14 +235,10 @@ fn exchange_parser_accepts_csharp_property_names() {
 
 #[test]
 fn frozen_v8_fixture_replays_through_native_session() {
-    let document = ExchangeDocument::from_json(include_str!(
-        "../../../tests/fixtures/foundation-exchange-v8.json"
-    ))
-    .unwrap();
-    let expected: ExpectedFixture = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/foundation-expected.json"
-    ))
-    .unwrap();
+    let document =
+        ExchangeDocument::from_json(include_str!("fixtures/foundation-exchange-v8.json")).unwrap();
+    let expected: ExpectedFixture =
+        serde_json::from_str(include_str!("fixtures/foundation-expected.json")).unwrap();
     let settings = SessionConfig::default();
     let budget = SharedByteBudget::new(settings.managed_memory_budget_bytes);
     let snapshot = document.replay(settings, budget).unwrap();

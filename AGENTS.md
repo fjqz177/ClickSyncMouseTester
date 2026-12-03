@@ -35,13 +35,13 @@ cargo fmt --all                                                     # 提交前�
 
 - 错误分层：底层 crate 用 `io::Result`；`app::backend` 边界用 `Result<T, String>`；UI 层用 `gpui::Result`，`anyhow!` / `ensure!` / `bail!` 来自 `gpui::private::anyhow`——代码里用了 anyhow 而 Cargo.toml 里没有，因为它经 GPUI 转发。
 - 注释用英文，只写不变量与原因（如 "Store-before-queue-recheck must not become a store/load reorder"），不写做了什么；原子的 `Ordering` 不显然时注明理由。
-- 测试组织：小套件内联 `#[cfg(test)] mod tests`；大套件拆到同目录的 `*_tests.rs` / `tests.rs`，仅在 `#[cfg(test)]` 下挂载；集成测试在 `crates/<c>/tests/`，共享 helper 放 `support/` 或 `common/`，参考数据放 `fixtures/*.json`。
+- 测试组织：小套件内联 `#[cfg(test)] mod tests`；大套件拆到同目录的 `*_tests.rs` / `tests.rs`，仅在 `#[cfg(test)]` 下挂载；集成测试在 `crates/<c>/tests/`，多个测试共用的 helper 放 `tests/common/`，单个测试用 `#[path]` 挂载的拆分模块放 `tests/support/`。fixture 跟着消费它的 crate 走（`crates/<c>/tests/fixtures/`），仓库根目录不放。
 
 ## 可选功能与 `CLICKSYNC_*` 环境变量
 
 - `ui-restoration-probe`（app）：注入受控输入、PNG 帧捕获，并给 `ui::run` 加 CLI 探针 `--profile-startup-ui`、`--preview-ui`、`--profile-page-ui`、`--profile-chart-workspace`、`--profile-live-chart`、`--smoke-business-motion`，各接一个报告路径。`CLICKSYNC_PREVIEW_FILTER` 按前缀过滤预览场景，但图表类场景（`metrics`/`datasets`/`monitors`/`detail`…）只设置增量状态、依赖前序场景把页面切到工作区，单独过滤会渲染成设置页——要它们就跑完整序列。
 - `diagnostic-window`（capture）：构建 `clicksync-capture-diagnostic`，运行需 `CLICKSYNC_CAPTURE_DIAGNOSTIC_DIRECTORY`。
-- 正式 exe 设 `CLICKSYNC_CAPTURE_REPORT_DIR` 会开启运行时采集诊断；`CLICKSYNC_PRODUCT_VERSION` 在 build.rs 覆盖 exe 版本资源；`CLICKSYNC_CAPTURE_WORKLOAD` + `CLICKSYNC_CAPTURE_STANDALONE_REPORT` 触发独立测量（仅 Release）。
+- 正式 exe 设 `CLICKSYNC_CAPTURE_REPORT_DIR` 会开启运行时采集诊断；`CLICKSYNC_PRODUCT_VERSION` 在 build.rs 覆盖 exe 版本资源；`CLICKSYNC_CAPTURE_WORKLOAD` + `CLICKSYNC_CAPTURE_STANDALONE_REPORT` 触发独立测量（仅 Release，负载样例在 `crates/clicksync-capture/fixtures/capture-workload.json`）。
 
 ## 仓库注意
 
