@@ -207,9 +207,12 @@ impl Underline {
 pub(super) struct Motion {
     pub phase: Phase,
     pub brand: String,
+    /// The device list is unknown; letters drawn now would name the wrong vendor.
+    pub brand_pending: bool,
     pub springs: Vec<Spring>,
     started: Instant,
     intro_started: Instant,
+    brand_started: Instant,
     last: Instant,
     from: f64,
     pub coverage: f64,
@@ -237,9 +240,12 @@ impl Motion {
                 Phase::Hidden
             },
             brand: "nuit".into(),
+            // Only the startup carrier opens before HID discovery has named a vendor.
+            brand_pending: startup,
             springs: Vec::new(),
             started: now,
             intro_started: now,
+            brand_started: now,
             last: now,
             from: 0.0,
             coverage: 0.0,
@@ -267,6 +273,13 @@ impl Motion {
     pub fn accepts_input(&self) -> bool {
         matches!(self.phase, Phase::Opening | Phase::Interactive)
     }
+    fn brand_count(&self) -> usize {
+        if self.brand_pending {
+            0
+        } else {
+            assets().get(&self.brand).map_or(4, Vec::len)
+        }
+    }
     fn entry_highlighted(&self, index: usize) -> bool {
         self.hovered == Some(index)
             || self.pressed == Some(Page::ALL[index])
@@ -279,6 +292,8 @@ impl Motion {
         self.handoff_pause = None;
         self.advance_curtain(now);
         self.brand = brand;
+        self.brand_pending = false;
+        self.brand_started = now;
         self.from = self.coverage;
         self.phase = Phase::Opening;
         self.started = now;
@@ -291,6 +306,18 @@ impl Motion {
         self.pressed = None;
         self.hover_surfaces = std::array::from_fn(|_| Underline::new(false, now));
         self.header_hover = None;
+        self.revision += 1;
+    }
+    /// Names the vendor once the device list is known. The letters keep their own
+    /// clock, so a late discovery still drops them in instead of freezing mid-air.
+    pub fn resolve_brand(&mut self, brand: String, now: Instant) {
+        if !self.brand_pending && self.brand == brand {
+            return;
+        }
+        self.brand = brand;
+        self.brand_pending = false;
+        self.brand_started = now;
+        self.springs.clear();
         self.revision += 1;
     }
     pub fn close(&mut self, page: Option<Page>) -> bool {
@@ -369,7 +396,7 @@ impl Motion {
                 self.phase = Phase::Interactive;
                 self.coverage = 1.0;
                 self.intro_elapsed = MENU_READY_SECONDS;
-                let count = assets().get(&self.brand).map_or(4, Vec::len);
+                let count = self.brand_count();
                 self.springs = (0..count)
                     .map(|_| Spring {
                         y: 0.0,
@@ -398,7 +425,10 @@ impl Motion {
             return false;
         }
         self.advance_curtain(now);
-        let count = assets().get(&self.brand).map_or(4, Vec::len);
+        let brand_elapsed = now
+            .saturating_duration_since(self.brand_started)
+            .as_secs_f64();
+        let count = self.brand_count();
         let (width, height) = geometry.brand_size();
         if self.visible() && self.phase != Phase::Closing && height > 0.0 {
             let layout = brand_layout(width, height, count);
@@ -415,10 +445,10 @@ impl Motion {
             });
             for (i, spring) in self.springs.iter_mut().enumerate() {
                 let release = stagger(i, count, 0.42, 0.30);
-                if self.intro_elapsed >= release {
+                if brand_elapsed >= release {
                     spring.target_y = 0.0;
                     spring.target_scale = 1.0;
-                    if self.intro_elapsed >= BRAND_READY_SECONDS
+                    if brand_elapsed >= BRAND_READY_SECONDS
                         && let Some((_, y)) = pointer
                     {
                         let center = layout.1 + i as f64 * (layout.2 + layout.3) + layout.2 / 2.0;
@@ -429,7 +459,7 @@ impl Motion {
                         };
                     }
                 }
-                spring.step(dt.min((self.intro_elapsed - release).max(0.0)));
+                spring.step(dt.min((brand_elapsed - release).max(0.0)));
             }
         }
         let selected = [
@@ -456,6 +486,7 @@ impl Motion {
         self.visible()
             && (matches!(self.phase, Phase::Opening | Phase::Closing)
                 || self.intro_elapsed < MENU_READY_SECONDS
+                || brand_elapsed < BRAND_READY_SECONDS
                 || links_moving
                 || self.springs.iter().any(Spring::moving))
     }
@@ -627,23 +658,39 @@ pub(super) fn brand_key(name: &str, vendor: Option<u16>) -> String {
         .unwrap_or("nuit")
         .into()
 }
+fn device_brand(device: &clicksync_core::devices::DeviceDescriptor) -> String {
+    brand_key(
+        &device.metadata.display_name,
+        device
+            .metadata
+            .vendor_id
+            .and_then(|vendor| u16::try_from(vendor).ok()),
+    )
+}
+
+/// Discovery order is OS order: keyboards, touchpads and virtual HID devices often
+/// come before the mouse, so the first entry names someone else's product.
+fn fallback_device(
+    devices: &[clicksync_core::devices::DeviceDescriptor],
+) -> Option<&clicksync_core::devices::DeviceDescriptor> {
+    devices
+        .iter()
+        .filter(|device| device.eligible_for_motion())
+        .find(|device| device_brand(device) != "nuit")
+        .or_else(|| devices.first())
+}
+
 pub(super) fn preferred_brand(runtime: &runtime::AppRuntime, selected: &[u32]) -> String {
-    runtime
-        .status()
-        .and_then(|status| {
-            let key = selected.first().copied().or(runtime.preferred_device);
-            let device = key
-                .and_then(|key| status.devices.iter().find(|device| device.key == key))
-                .or_else(|| status.devices.first())?;
-            Some(brand_key(
-                &device.metadata.display_name,
-                device
-                    .metadata
-                    .vendor_id
-                    .and_then(|vendor| u16::try_from(vendor).ok()),
-            ))
-        })
-        .unwrap_or_else(|| "nuit".into())
+    let Some(status) = runtime.status() else {
+        return "nuit".into();
+    };
+    let device = selected
+        .first()
+        .copied()
+        .or(runtime.preferred_device)
+        .and_then(|key| status.devices.iter().find(|device| device.key == key))
+        .or_else(|| fallback_device(&status.devices));
+    device.map_or_else(|| "nuit".into(), device_brand)
 }
 
 #[derive(Clone, Copy)]
@@ -1095,7 +1142,11 @@ pub(super) fn menu<T: 'static>(
         items = items.child(entry);
     }
     body = body.child(items);
-    let elements = &assets()[&motion.brand];
+    let elements: &[BrandElement] = if motion.brand_pending {
+        &[]
+    } else {
+        &assets()[&motion.brand]
+    };
     let (brand_width, brand_height) = geometry.brand_size();
     let layout = brand_layout(brand_width, brand_height, elements.len());
     let mut brand = div()
@@ -1201,9 +1252,11 @@ mod tests {
     fn reduced_motion_has_no_displacement_or_animation_loop_and_keeps_input() {
         let mut motion = Motion::new(true);
         let now = Instant::now();
+        motion.resolve_brand("nuit".into(), now);
         assert!(!motion.update_with_motion(now, geometry(), &Settings::default(), true));
         assert!(motion.accepts_input() && motion.interactive());
         assert_eq!(motion.coverage, 1.0);
+        assert_eq!(motion.springs.len(), assets()["nuit"].len());
         assert!(
             motion
                 .springs
@@ -1389,5 +1442,166 @@ mod tests {
         motion.header_hover(1, true);
         motion.header_hover(0, false);
         assert_eq!(motion.header_hover, Some(1));
+    }
+
+    #[test]
+    fn startup_brand_waits_for_the_device_list_then_drops_in_on_its_own_clock() {
+        let mut motion = Motion::new(true);
+        let start = motion.brand_started;
+        assert!(motion.brand_pending);
+        // Discovery still running two seconds in: no letter may be drawn or animated.
+        motion.update(
+            start + Duration::from_secs(2),
+            geometry(),
+            &Settings::default(),
+        );
+        assert!(motion.brand_pending && motion.springs.is_empty());
+        let resolved = start + Duration::from_secs(2);
+        motion.resolve_brand("rapoo".into(), resolved);
+        assert!(!motion.brand_pending);
+        assert_eq!(motion.brand, "rapoo");
+        assert!(motion.update(resolved, geometry(), &Settings::default()));
+        assert_eq!(motion.springs.len(), assets()["rapoo"].len());
+        assert!(
+            motion
+                .springs
+                .iter()
+                .all(|spring| spring.y != 0.0 && !spring.moving())
+        );
+        // The menu clock already elapsed; the letters still wait for the brand clock.
+        assert!(motion.update(
+            resolved + Duration::from_millis(200),
+            geometry(),
+            &Settings::default()
+        ));
+        assert!(
+            motion
+                .springs
+                .iter()
+                .all(|spring| spring.y != 0.0 && !spring.moving())
+        );
+        assert!(motion.update(
+            resolved + Duration::from_secs(1),
+            geometry(),
+            &Settings::default()
+        ));
+        assert!(motion.springs.iter().all(|spring| spring.target_y == 0.0));
+        assert!(motion.springs.iter().any(Spring::moving));
+        // The oscillator only snaps onto its target once the envelope decays far enough.
+        motion.update(
+            resolved + Duration::from_secs(5),
+            geometry(),
+            &Settings::default(),
+        );
+        assert!(
+            motion
+                .springs
+                .iter()
+                .all(|spring| spring.y == 0.0 && spring.scale == 1.0 && !spring.moving())
+        );
+    }
+
+    #[test]
+    fn resolving_the_same_brand_leaves_settled_letters_in_place() {
+        let mut motion = Motion::new(true);
+        let start = motion.brand_started;
+        motion.resolve_brand("rapoo".into(), start);
+        motion.update(
+            start + Duration::from_secs(3),
+            geometry(),
+            &Settings::default(),
+        );
+        let settled = motion.springs.clone();
+        let clock = motion.brand_started;
+        motion.resolve_brand("rapoo".into(), start + Duration::from_secs(4));
+        assert_eq!(motion.brand_started, clock);
+        assert_eq!(motion.springs.len(), settled.len());
+        for (a, b) in motion.springs.iter().zip(&settled) {
+            assert_eq!((a.y, a.scale), (b.y, b.scale));
+        }
+        // Another vendor restarts the letters from the intro pose.
+        motion.resolve_brand("logi".into(), start + Duration::from_secs(4));
+        assert!(motion.brand_started > clock);
+        assert!(motion.springs.is_empty());
+    }
+
+    #[test]
+    fn showing_the_menu_names_the_brand_without_waiting() {
+        let mut startup = Motion::new(true);
+        startup.show("rapoo".into());
+        assert!(!startup.brand_pending);
+        assert_eq!(startup.brand, "rapoo");
+        assert!(!Motion::new(false).brand_pending);
+    }
+
+    #[test]
+    fn brand_key_reads_the_product_name_before_the_vendor_id() {
+        assert_eq!(brand_key("RAPOO VT3 Air", Some(0x24ae)), "rapoo");
+        assert_eq!(brand_key("雷柏 VT3", None), "rapoo");
+        assert_eq!(brand_key("ATK_F1", None), "atk");
+        // A vendor ID never overrules what the product string says.
+        assert_eq!(brand_key("Logitech G Pro", Some(0x24ae)), "logi");
+        // Nameless HID descriptors still resolve through the vendor ID.
+        assert_eq!(brand_key("USB Input Device", Some(0x24ae)), "rapoo");
+        // Hits inside another word do not count: "rog" in "Programmable".
+        assert_eq!(brand_key("Programmable Mouse", None), "nuit");
+        assert_eq!(brand_key("Generic HID", None), "nuit");
+    }
+
+    #[test]
+    fn fallback_brand_skips_keyboards_touchpads_and_virtual_endpoints() {
+        use clicksync_core::devices::{DeviceDescriptor, EndpointDescriptor, EndpointRole};
+        let device =
+            |key, name: &str, vendor: Option<i32>, role, virtual_endpoint| DeviceDescriptor {
+                key,
+                metadata: clicksync_core::SessionMetadata {
+                    display_name: name.into(),
+                    vendor_id: vendor,
+                    is_virtual: virtual_endpoint,
+                    ..Default::default()
+                },
+                endpoint: EndpointDescriptor {
+                    role,
+                    ..Default::default()
+                },
+            };
+        let devices = [
+            device(
+                1,
+                "SONiX. AULA F87ProV2D",
+                Some(0x38a6),
+                EndpointRole::KeyboardAuxiliary,
+                false,
+            ),
+            device(
+                2,
+                "Hainan YouQu Todesk Virtual hid device",
+                None,
+                EndpointRole::MotionPending,
+                true,
+            ),
+            device(
+                3,
+                "Microsoft HIDI2C Device",
+                None,
+                EndpointRole::MotionPending,
+                false,
+            ),
+            device(
+                4,
+                "Rapoo Gaming Device",
+                Some(0x24ae),
+                EndpointRole::MotionPending,
+                false,
+            ),
+        ];
+        let picked = fallback_device(&devices).expect("a device to name");
+        assert_eq!(device_brand(picked), "rapoo");
+        // Without a recognised vendor the house mark is the honest answer.
+        let unknown = [devices[0].clone(), devices[2].clone()];
+        assert_eq!(
+            device_brand(fallback_device(&unknown).expect("a device to name")),
+            "nuit"
+        );
     }
 }

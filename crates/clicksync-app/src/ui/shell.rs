@@ -331,6 +331,11 @@ fn open_startup_with(
             })
             .detach();
             runtime::AppRuntime::start_driver(&runtime, cx);
+            // StartupServices ran HID discovery to completion, so the vendor is nameable now.
+            shell.menu.resolve_brand(
+                navigation::preferred_brand(&runtime.borrow(), &[]),
+                std::time::Instant::now(),
+            );
             shell.runtime = Some(runtime);
             if let Some(page) = shell.pending_page.take() {
                 shell.handoff(page, window, cx);
