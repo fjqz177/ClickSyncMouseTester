@@ -1,0 +1,2787 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 3843063..7eb392c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -42,6 +42,7 @@ default = [
+     "windows-manifest",
+ ]
+ inspector = ["gpui_macros/inspector"]
++frame-timing = []
+ leak-detection = ["backtrace"]
+ macos-blade = [
+     "blade-graphics",
+@@ -386,7 +387,7 @@ version = "0.2.2"
+ package = "gpui_sum_tree"
+ 
+ [dependencies.taffy]
+-version = "=0.9.0"
++version = "=0.9.2"
+ 
+ [dependencies.thiserror]
+ version = "2.0.12"
+diff --git a/Cargo.toml.orig b/Cargo.toml.orig
+index af23a33..e2960df 100644
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -127,7 +127,7 @@ smol.workspace = true
+ stacksafe.workspace = true
+ strum.workspace = true
+ sum_tree.workspace = true
+-taffy = "=0.9.0"
++taffy = "=0.9.2"
+ thiserror.workspace = true
+ util.workspace = true
+ uuid.workspace = true
+diff --git a/build.rs b/build.rs
+index 83aea8a..ce4569d 100644
+--- a/build.rs
++++ b/build.rs
+@@ -295,6 +295,7 @@ mod windows {
+             "underline",
+             "monochrome_sprite",
+             "polychrome_sprite",
++            "surface",
+         ];
+ 
+         let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);
+diff --git a/src/elements/surface.rs b/src/elements/surface.rs
+index b4fced1..cd97ebb 100644
+--- a/src/elements/surface.rs
++++ b/src/elements/surface.rs
+@@ -12,6 +12,16 @@ pub enum SurfaceSource {
+     /// A macOS image buffer from CoreVideo
+     #[cfg(target_os = "macos")]
+     Surface(CVPixelBuffer),
++    /// A completed Windows premultiplied BGRA texture.
++    #[cfg(target_os = "windows")]
++    Windows(crate::windows_graphics::WindowsSurface),
++}
++
++#[cfg(target_os = "windows")]
++impl From<crate::windows_graphics::WindowsSurface> for SurfaceSource {
++    fn from(value: crate::windows_graphics::WindowsSurface) -> Self {
++        Self::Windows(value)
++    }
+ }
+ 
+ #[cfg(target_os = "macos")]
+@@ -92,6 +102,16 @@ impl Element for Surface {
+         _: &mut App,
+     ) {
+         match &self.source {
++            #[cfg(target_os = "windows")]
++            SurfaceSource::Windows(surface) => {
++                let mut description = Default::default();
++                unsafe { surface.texture.GetDesc(&mut description) };
++                let size = crate::size(description.Width.into(), description.Height.into());
++                window.paint_windows_surface(
++                    self.object_fit.get_bounds(bounds, size),
++                    surface.clone(),
++                );
++            }
+             #[cfg(target_os = "macos")]
+             SurfaceSource::Surface(surface) => {
+                 let size = crate::size(surface.get_width().into(), surface.get_height().into());
+diff --git a/src/elements/svg.rs b/src/elements/svg.rs
+index a55245d..7f65c55 100644
+--- a/src/elements/svg.rs
++++ b/src/elements/svg.rs
+@@ -6,11 +6,23 @@ use crate::{
+ };
+ use util::ResultExt;
+ 
++/// How an SVG's sampled alpha is composited on Windows.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++#[repr(u32)]
++pub enum SvgAlphaMode {
++    /// Apply the existing text contrast and gamma correction.
++    #[default]
++    ContrastCorrected = 0,
++    /// Preserve linear coverage when translating antialiased artwork.
++    Coverage = 1,
++}
++
+ /// An SVG element.
+ pub struct Svg {
+     interactivity: Interactivity,
+     transformation: Option<Transformation>,
+     path: Option<SharedString>,
++    alpha_mode: SvgAlphaMode,
+ }
+ 
+ /// Create a new SVG element.
+@@ -20,6 +32,7 @@ pub fn svg() -> Svg {
+         interactivity: Interactivity::new(),
+         transformation: None,
+         path: None,
++        alpha_mode: SvgAlphaMode::default(),
+     }
+ }
+ 
+@@ -36,6 +49,13 @@ impl Svg {
+         self.transformation = Some(transformation);
+         self
+     }
++
++    /// Set the alpha compositing mode without changing rasterization or caching.
++    /// Other platforms already preserve coverage in their SVG sprite shaders.
++    pub fn with_alpha_mode(mut self, alpha_mode: SvgAlphaMode) -> Self {
++        self.alpha_mode = alpha_mode;
++        self
++    }
+ }
+ 
+ impl Element for Svg {
+@@ -117,7 +137,14 @@ impl Element for Svg {
+                         .unwrap_or_default();
+ 
+                     window
+-                        .paint_svg(bounds, path.clone(), transformation, color, cx)
++                        .paint_svg_with_alpha_mode(
++                            bounds,
++                            path.clone(),
++                            transformation,
++                            color,
++                            self.alpha_mode,
++                            cx,
++                        )
+                         .log_err();
+                 }
+             },
+@@ -219,3 +246,39 @@ impl Transformation {
+             .translate(center.scale(scale_factor).negate())
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{MonochromeSprite, RenderSvgParams};
++    use std::mem::{offset_of, size_of};
++
++    #[test]
++    fn svg_alpha_mode_preserves_default_and_sprite_layout() {
++        assert_eq!(svg().alpha_mode, SvgAlphaMode::ContrastCorrected);
++        assert_eq!(SvgAlphaMode::ContrastCorrected as u32, 0);
++        assert_eq!(SvgAlphaMode::Coverage as u32, 1);
++        assert_eq!(offset_of!(MonochromeSprite, alpha_mode), 4);
++        assert_eq!(offset_of!(MonochromeSprite, bounds), 8);
++        assert_eq!(size_of::<SvgAlphaMode>(), size_of::<u32>());
++    }
++
++    #[test]
++    fn svg_alpha_mode_keeps_raster_identity_and_gpu_translation() {
++        let transform = Transformation::translate(point(px(0.375), px(0.0)));
++        let original = svg()
++            .path("brand/mouse-guide.svg")
++            .with_transformation(transform);
++        let coverage = svg()
++            .path("brand/mouse-guide.svg")
++            .with_transformation(transform)
++            .with_alpha_mode(SvgAlphaMode::Coverage);
++        assert_eq!(coverage.alpha_mode, SvgAlphaMode::Coverage);
++        assert_eq!(original.transformation, coverage.transformation);
++        let raster = |svg: Svg| RenderSvgParams {
++            path: svg.path.unwrap(),
++            size: size(120.into(), 176.into()),
++        };
++        assert!(raster(original) == raster(coverage));
++    }
++}
+diff --git a/src/gpui.rs b/src/gpui.rs
+index 805dbbd..0cfb068 100644
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -45,6 +45,9 @@ mod text_system;
+ mod util;
+ mod view;
+ mod window;
++/// Scoped access to the Windows renderer and completed texture surfaces.
++#[cfg(target_os = "windows")]
++pub mod windows_graphics;
+ 
+ #[cfg(doc)]
+ pub mod _ownership_and_data_flow;
+diff --git a/src/path_builder.rs b/src/path_builder.rs
+index 40a6e71..33ab3f6 100644
+--- a/src/path_builder.rs
++++ b/src/path_builder.rs
+@@ -9,6 +9,7 @@ use lyon::tessellation::{
+ };
+ 
+ pub use lyon::math::Transform;
++pub use lyon::path::{LineCap, LineJoin};
+ pub use lyon::tessellation::{FillOptions, FillRule, StrokeOptions};
+ 
+ use crate::{Path, Pixels, Point, point, px};
+@@ -30,6 +31,64 @@ pub struct PathBuilder {
+     dash_array: Option<Vec<Pixels>>,
+ }
+ 
++/// Reusable tessellation scratch for open polylines, such as live chart edges.
++/// Uses the same Lyon stroke algorithm and options as [`PathBuilder`], without
++/// allocating an intermediate SVG path or discarding scratch on every frame.
++pub struct PolylineStrokeBuilder {
++    tessellator: StrokeTessellator,
++    buffers: VertexBuffers<lyon::math::Point, u32>,
++}
++
++impl Default for PolylineStrokeBuilder {
++    fn default() -> Self {
++        Self {
++            tessellator: StrokeTessellator::new(),
++            buffers: VertexBuffers::new(),
++        }
++    }
++}
++
++impl PolylineStrokeBuilder {
++    /// Replace `output` with the stroke of an open polyline, retaining storage.
++    /// An error clears the output so stale geometry cannot be displayed.
++    pub fn stroke(
++        &mut self,
++        points: &[Point<Pixels>],
++        options: &StrokeOptions,
++        output: &mut Path<Pixels>,
++    ) -> Result<(), Error> {
++        output.clear(Point::default());
++        self.buffers.vertices.clear();
++        self.buffers.indices.clear();
++        if points.is_empty() {
++            return Ok(());
++        }
++        let events = lyon::path::iterator::FromPolyline::open(
++            points.iter().copied().map(lyon::math::Point::from),
++        );
++        self.tessellator.tessellate(
++            events,
++            options,
++            &mut BuffersBuilder::new(&mut self.buffers, |vertex: StrokeVertex| vertex.position()),
++        )?;
++        if let Some(first) = self.buffers.vertices.first() {
++            output.clear((*first).into());
++            output.reserve(self.buffers.indices.len());
++            for triangle in self.buffers.indices.chunks_exact(3) {
++                output.push_triangle(
++                    (
++                        self.buffers.vertices[triangle[0] as usize].into(),
++                        self.buffers.vertices[triangle[1] as usize].into(),
++                        self.buffers.vertices[triangle[2] as usize].into(),
++                    ),
++                    (point(0., 1.), point(0., 1.), point(0., 1.)),
++                );
++            }
++        }
++        Ok(())
++    }
++}
++
+ impl From<lyon::path::Builder> for PathBuilder {
+     fn from(builder: lyon::path::Builder) -> Self {
+         Self {
+@@ -305,7 +364,9 @@ impl PathBuilder {
+         };
+ 
+         // Will contain the result of the tessellation.
+-        let mut buf: VertexBuffers<lyon::math::Point, u16> = VertexBuffers::new();
++        // Rounded, high-DPI chart strokes can exceed 65,535 tessellated
++        // vertices even when their source history is bounded to 4,096 points.
++        let mut buf: VertexBuffers<lyon::math::Point, u32> = VertexBuffers::new();
+         let mut tessellator = StrokeTessellator::new();
+ 
+         // Compute the tessellation.
+@@ -319,7 +380,9 @@ impl PathBuilder {
+     }
+ 
+     /// Builds a [`Path`] from a [`lyon::tessellation::VertexBuffers`].
+-    pub fn build_path(buf: VertexBuffers<lyon::math::Point, u16>) -> Path<Pixels> {
++    pub fn build_path<I: Copy + Into<lyon::tessellation::VertexId>>(
++        buf: VertexBuffers<lyon::math::Point, I>,
++    ) -> Path<Pixels> {
+         if buf.vertices.is_empty() {
+             return Path::new(Point::default());
+         }
+@@ -328,9 +391,9 @@ impl PathBuilder {
+ 
+         let mut path = Path::new(first_point.into());
+         for i in 0..buf.indices.len() / 3 {
+-            let i0 = buf.indices[i * 3] as usize;
+-            let i1 = buf.indices[i * 3 + 1] as usize;
+-            let i2 = buf.indices[i * 3 + 2] as usize;
++            let i0 = buf.indices[i * 3].into().to_usize();
++            let i1 = buf.indices[i * 3 + 1].into().to_usize();
++            let i2 = buf.indices[i * 3 + 2].into().to_usize();
+ 
+             let v0 = buf.vertices[i0];
+             let v1 = buf.vertices[i1];
+diff --git a/src/platform.rs b/src/platform.rs
+index 047a005..bf684e6 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -494,7 +494,10 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>);
+     fn on_moved(&self, callback: Box<dyn FnMut()>);
+     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
+-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
++    fn on_hit_test_window_control(
++        &self,
++        callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
++    );
+     fn on_close(&self, callback: Box<dyn FnOnce()>);
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+     fn draw(&self, scene: &Scene);
+@@ -548,6 +551,35 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn set_client_inset(&self, _inset: Pixels) {}
+     fn gpu_specs(&self) -> Option<GpuSpecs>;
+ 
++    #[cfg(target_os = "windows")]
++    fn with_windows_graphics(
++        &self,
++        _callback: &mut dyn FnMut(&crate::windows_graphics::WindowsGraphicsContext<'_>) -> anyhow::Result<()>,
++    ) -> anyhow::Result<()> {
++        anyhow::bail!("this platform window does not provide Windows graphics")
++    }
++
++    #[cfg(target_os = "windows")]
++    fn windows_presentation_count(&self) -> u64 { 0 }
++
++    #[cfg(target_os = "windows")]
++    fn windows_presentation_pending(&self) -> bool { false }
++
++    #[cfg(target_os = "windows")]
++    fn request_windows_frame_capture(&self) -> anyhow::Result<()> {
++        anyhow::bail!("Windows frame capture is unavailable")
++    }
++
++    #[cfg(target_os = "windows")]
++    fn take_windows_frame(&self) -> anyhow::Result<Option<crate::windows_graphics::WindowsFrame>> {
++        anyhow::bail!("Windows frame capture is unavailable")
++    }
++
++    #[cfg(target_os = "windows")]
++    fn rebuild_windows_graphics(&self) -> anyhow::Result<()> {
++        anyhow::bail!("Windows graphics reconstruction is unavailable")
++    }
++
+     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
+ 
+     #[cfg(any(test, feature = "test-support"))]
+diff --git a/src/platform/blade/shaders.wgsl b/src/platform/blade/shaders.wgsl
+index 1de8ad4..9627bc4 100644
+--- a/src/platform/blade/shaders.wgsl
++++ b/src/platform/blade/shaders.wgsl
+@@ -1147,7 +1147,7 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
+ 
+ struct MonochromeSprite {
+     order: u32,
+-    pad: u32,
++    alpha_mode: u32,
+     bounds: Bounds,
+     content_mask: Bounds,
+     color: Hsla,
+diff --git a/src/platform/linux/wayland/window.rs b/src/platform/linux/wayland/window.rs
+index aa3b714..42f27e4 100644
+--- a/src/platform/linux/wayland/window.rs
++++ b/src/platform/linux/wayland/window.rs
+@@ -1010,7 +1010,10 @@ impl PlatformWindow for WaylandWindow {
+         self.0.callbacks.borrow_mut().close = Some(callback);
+     }
+ 
+-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
++    fn on_hit_test_window_control(
++        &self,
++        _callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
++    ) {
+     }
+ 
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+diff --git a/src/platform/linux/x11/window.rs b/src/platform/linux/x11/window.rs
+index fe197a6..ecff0a4 100644
+--- a/src/platform/linux/x11/window.rs
++++ b/src/platform/linux/x11/window.rs
+@@ -1463,7 +1463,10 @@ impl PlatformWindow for X11Window {
+         self.0.callbacks.borrow_mut().close = Some(callback);
+     }
+ 
+-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
++    fn on_hit_test_window_control(
++        &self,
++        _callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
++    ) {
+     }
+ 
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+diff --git a/src/platform/mac/shaders.metal b/src/platform/mac/shaders.metal
+index 7c38860..110ef6b 100644
+--- a/src/platform/mac/shaders.metal
++++ b/src/platform/mac/shaders.metal
+@@ -957,10 +957,10 @@ float4 srgb_to_oklab(float4 color) {
+   float s_ = pow(s, 1.0/3.0);
+ 
+   return float4(
+-   	0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+-   	1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+-   	0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+-   	color.a
++    0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
++    1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
++    0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
++    color.a
+   );
+ }
+ 
+@@ -975,9 +975,9 @@ float4 oklab_to_srgb(float4 color) {
+   float s = s_ * s_ * s_;
+ 
+   float3 linear_rgb = float3(
+-   	4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+-   	-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+-   	-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
++    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
++    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
++    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+   );
+ 
+   // Convert linear sRGB to non-linear sRGB
+diff --git a/src/platform/mac/window.rs b/src/platform/mac/window.rs
+index 95efffa..603ba08 100644
+--- a/src/platform/mac/window.rs
++++ b/src/platform/mac/window.rs
+@@ -1406,7 +1406,10 @@ impl PlatformWindow for MacWindow {
+         self.0.as_ref().lock().close_callback = Some(callback);
+     }
+ 
+-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
++    fn on_hit_test_window_control(
++        &self,
++        _callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
++    ) {
+     }
+ 
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+diff --git a/src/platform/test/window.rs b/src/platform/test/window.rs
+index 9e87f45..c3970fc 100644
+--- a/src/platform/test/window.rs
++++ b/src/platform/test/window.rs
+@@ -21,7 +21,8 @@ pub(crate) struct TestWindowState {
+     platform: Weak<TestPlatform>,
+     sprite_atlas: Arc<dyn PlatformAtlas>,
+     pub(crate) should_close_handler: Option<Box<dyn FnMut() -> bool>>,
+-    hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
++    hit_test_window_control_callback:
++        Option<Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>>,
+     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
+     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+     hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+@@ -260,7 +261,10 @@ impl PlatformWindow for TestWindow {
+ 
+     fn on_close(&self, _callback: Box<dyn FnOnce()>) {}
+ 
+-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
++    fn on_hit_test_window_control(
++        &self,
++        callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
++    ) {
+         self.0.lock().hit_test_window_control_callback = Some(callback);
+     }
+ 
+diff --git a/src/platform/windows/direct_write.rs b/src/platform/windows/direct_write.rs
+index e187fc4..b6d8081 100644
+--- a/src/platform/windows/direct_write.rs
++++ b/src/platform/windows/direct_write.rs
+@@ -25,7 +25,10 @@ use crate::*;
+ #[derive(Debug)]
+ struct FontInfo {
+     font_family: String,
++    identifier: FontIdentifier,
+     font_face: IDWriteFontFace3,
++    requested_features: FontFeatures,
++    requested_fallbacks: Option<FontFallbacks>,
+     features: IDWriteTypography,
+     fallbacks: Option<IDWriteFontFallback>,
+     is_system_font: bool,
+@@ -330,23 +333,32 @@ impl DirectWriteState {
+         }
+         unsafe {
+             let builder = self.components.factory.CreateFontFallbackBuilder()?;
+-            let font_set = &self.system_font_collection.GetFontSet()?;
+             for family_name in fallbacks.fallback_list() {
+-                let Some(fonts) = font_set
+-                    .GetMatchingFonts(
+-                        &HSTRING::from(family_name),
+-                        DWRITE_FONT_WEIGHT_NORMAL,
+-                        DWRITE_FONT_STRETCH_NORMAL,
+-                        DWRITE_FONT_STYLE_NORMAL,
+-                    )
+-                    .log_err()
+-                else {
+-                    continue;
+-                };
+-                if fonts.GetFontCount() == 0 {
++                // Match embedded fonts before system fonts, just as primary
++                // font selection does. AddMapping must retain that collection.
++                let mut matched = None;
++                for collection in [&self.custom_font_collection, &self.system_font_collection] {
++                    let Some(fonts) = collection
++                        .GetFontSet()?
++                        .GetMatchingFonts(
++                            &HSTRING::from(family_name),
++                            DWRITE_FONT_WEIGHT_NORMAL,
++                            DWRITE_FONT_STRETCH_NORMAL,
++                            DWRITE_FONT_STYLE_NORMAL,
++                        )
++                        .log_err()
++                    else {
++                        continue;
++                    };
++                    if fonts.GetFontCount() != 0 {
++                        matched = Some((collection, fonts));
++                        break;
++                    }
++                }
++                let Some((collection, fonts)) = matched else {
+                     log::error!("No matching font found for {}", family_name);
+                     continue;
+-                }
++                };
+                 let font = fonts.GetFontFaceReference(0)?.CreateFontFace()?;
+                 let mut count = 0;
+                 font.GetUnicodeRanges(None, &mut count).ok();
+@@ -364,7 +376,7 @@ impl DirectWriteState {
+                 builder.AddMapping(
+                     &unicode_ranges,
+                     &[target_family_name.as_ptr()],
+-                    None,
++                    collection,
+                     None,
+                     None,
+                     1.0,
+@@ -422,6 +434,14 @@ impl DirectWriteState {
+             let Some(identifier) = get_font_identifier(&font_face, &self.components.locale) else {
+                 continue;
+             };
++            if let Some(index) = self.fonts.iter().position(|font| {
++                font.identifier == identifier
++                    && font.is_system_font == is_system_font
++                    && font.requested_features == *font_features
++                    && font.requested_fallbacks.as_ref() == font_fallbacks
++            }) {
++                return Some(FontId(index));
++            }
+             let Some(direct_write_features) =
+                 (unsafe { self.generate_font_features(font_features).log_err() })
+             else {
+@@ -431,7 +451,10 @@ impl DirectWriteState {
+                 .and_then(|fallbacks| self.generate_font_fallbacks(fallbacks).log_err().flatten());
+             let font_info = FontInfo {
+                 font_family: family_name.to_owned(),
++                identifier: identifier.clone(),
+                 font_face,
++                requested_features: font_features.clone(),
++                requested_fallbacks: font_fallbacks.cloned(),
+                 features: direct_write_features,
+                 fallbacks,
+                 is_system_font,
+@@ -646,6 +669,9 @@ impl DirectWriteState {
+             let renderer_context = RendererContext {
+                 text_system: self,
+                 index_converter: StringIndexConverter::new(text),
++                font_runs,
++                font_run_index: 0,
++                font_run_end: font_runs[0].len,
+                 runs: &mut runs,
+                 width: 0.0,
+             };
+@@ -1347,6 +1373,9 @@ impl TextRenderer {
+ struct RendererContext<'t, 'a, 'b> {
+     text_system: &'t mut DirectWriteState,
+     index_converter: StringIndexConverter<'a>,
++    font_runs: &'a [FontRun],
++    font_run_index: usize,
++    font_run_end: usize,
+     runs: &'b mut Vec<ShapedRun>,
+     width: f32,
+ }
+@@ -1473,7 +1502,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+             return Ok(());
+         };
+ 
+-        let font_id = if let Some(id) = context
++        let fallback_font_id = if let Some(id) = context
+             .text_system
+             .font_id_by_identifier
+             .get(&font_identifier)
+@@ -1495,8 +1524,33 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+         let mut utf16_idx = desc.textPosition as usize;
+         let mut glyph_idx = 0;
+         let mut glyphs = Vec::with_capacity(glyph_count);
++        let mut font_id = fallback_font_id;
+         for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
+             context.index_converter.advance_to_utf16_ix(utf16_idx);
++            while context.font_run_index + 1 < context.font_runs.len()
++                && context.index_converter.utf8_ix >= context.font_run_end
++            {
++                context.font_run_index += 1;
++                context.font_run_end += context.font_runs[context.font_run_index].len;
++            }
++            let requested_font_id = context.font_runs[context.font_run_index].font_id;
++            // One face can have several IDs with different features or fallbacks.
++            let next_font_id = if context.text_system.fonts[requested_font_id.0].identifier
++                == font_identifier
++            {
++                requested_font_id
++            } else {
++                fallback_font_id
++            };
++            if next_font_id != font_id {
++                if !glyphs.is_empty() {
++                    context.runs.push(ShapedRun {
++                        font_id,
++                        glyphs: std::mem::take(&mut glyphs),
++                    });
++                }
++                font_id = next_font_id;
++            }
+             utf16_idx += cluster_utf16_len;
+             for (cluster_glyph_idx, glyph_id) in glyph_ids
+                 [glyph_idx..(glyph_idx + cluster_glyph_count)]
+diff --git a/src/platform/windows/directx_renderer.rs b/src/platform/windows/directx_renderer.rs
+index 2baa237..53b026c 100644
+--- a/src/platform/windows/directx_renderer.rs
++++ b/src/platform/windows/directx_renderer.rs
+@@ -1,5 +1,6 @@
+ use std::{
+     mem::ManuallyDrop,
++    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+     sync::{Arc, OnceLock},
+ };
+ 
+@@ -7,7 +8,8 @@ use ::util::ResultExt;
+ use anyhow::{Context, Result};
+ use windows::{
+     Win32::{
+-        Foundation::HWND,
++        Foundation::{HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT},
++        System::Threading::WaitForSingleObject,
+         Graphics::{
+             Direct3D::*,
+             Direct3D11::*,
+@@ -31,6 +33,9 @@ const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+ // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
+ const PATH_MULTISAMPLE_COUNT: u32 = 4;
+ 
++#[cfg(test)]
++mod sprite_tests;
++
+ pub(crate) struct FontInfo {
+     pub gamma_ratios: [f32; 4],
+     pub grayscale_enhanced_contrast: f32,
+@@ -45,6 +50,58 @@ pub(crate) struct DirectXRenderer {
+     pipelines: DirectXRenderPipelines,
+     direct_composition: Option<DirectComposition>,
+     font_info: &'static FontInfo,
++    device_epoch: u64,
++    graphics_thread: std::thread::ThreadId,
++    external_context_state: ID3DDeviceContextState,
++    frame_capture_requested: bool,
++    frame_capture: Option<(ID3D11Texture2D, ID3D11Query, u32, u32)>,
++    presentation: PresentationState,
++    frame_admitted: bool,
++}
++
++#[derive(Default)]
++struct PresentationState {
++    completed: u64,
++    pending: bool,
++}
++
++impl PresentationState {
++    fn finish(&mut self, result: windows::core::HRESULT) -> Result<()> {
++        self.pending = result == DXGI_ERROR_WAS_STILL_DRAWING;
++        if self.pending {
++            return Ok(());
++        }
++        result.ok().context("Presenting swap chain failed")?;
++        // An occluded swap chain did not submit a visible frame.
++        if result == windows::core::HRESULT(0) {
++            self.completed += 1;
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod presentation_tests {
++    use super::{
++        PresentationState, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_ERROR_DEVICE_REMOVED,
++    };
++    use windows::Win32::Foundation::DXGI_STATUS_OCCLUDED;
++
++    #[test]
++    fn presentation_backpressure_retries_without_claiming_a_submitted_frame() {
++        let mut state = PresentationState::default();
++        for _ in 0..100 {
++            state.finish(DXGI_ERROR_WAS_STILL_DRAWING).unwrap();
++            assert!(state.pending);
++            assert_eq!(state.completed, 0);
++        }
++        state.finish(windows::core::HRESULT(0)).unwrap();
++        assert!(!state.pending);
++        assert_eq!(state.completed, 1);
++        state.finish(DXGI_STATUS_OCCLUDED).unwrap();
++        assert_eq!(state.completed, 1);
++        assert!(state.finish(DXGI_ERROR_DEVICE_REMOVED).is_err());
++    }
+ }
+ 
+ /// Direct3D objects
+@@ -60,6 +117,7 @@ pub(crate) struct DirectXRendererDevices {
+ struct DirectXResources {
+     // Direct3D rendering objects
+     swap_chain: IDXGISwapChain1,
++    frame_latency: OwnedHandle,
+     render_target: ManuallyDrop<ID3D11Texture2D>,
+     render_target_view: [Option<ID3D11RenderTargetView>; 1],
+ 
+@@ -83,6 +141,7 @@ struct DirectXRenderPipelines {
+     underline_pipeline: PipelineState<Underline>,
+     mono_sprites: PipelineState<MonochromeSprite>,
+     poly_sprites: PipelineState<PolychromeSprite>,
++    surfaces: PipelineState<SurfaceSprite>,
+ }
+ 
+ struct DirectXGlobalElements {
+@@ -143,6 +202,7 @@ impl DirectXRenderer {
+             .context("Creating DirectX global elements")?;
+         let pipelines = DirectXRenderPipelines::new(&devices.device)
+             .context("Creating DirectX render pipelines")?;
++        let external_context_state = create_external_context_state(&devices.device)?;
+ 
+         let direct_composition = if disable_direct_composition {
+             None
+@@ -164,6 +224,13 @@ impl DirectXRenderer {
+             pipelines,
+             direct_composition,
+             font_info: Self::get_font_info(),
++            device_epoch: 1,
++            graphics_thread: std::thread::current().id(),
++            external_context_state,
++            frame_capture_requested: false,
++            frame_capture: None,
++            presentation: PresentationState::default(),
++            frame_admitted: false,
+         })
+     }
+ 
+@@ -171,6 +238,97 @@ impl DirectXRenderer {
+         self.atlas.clone()
+     }
+ 
++    pub(crate) fn request_frame_capture(&mut self) -> Result<()> {
++        anyhow::ensure!(!self.frame_capture_requested && self.frame_capture.is_none(), "frame readback slot is occupied");
++        self.frame_capture_requested = true;
++        Ok(())
++    }
++
++    pub(crate) fn take_frame(&mut self) -> Result<Option<crate::windows_graphics::WindowsFrame>> {
++        let Some((texture, query, width, height)) = &self.frame_capture else { return Ok(None); };
++        let context = &self.devices.device_context;
++        let mut ready = windows::core::BOOL(0);
++        unsafe {
++            context.GetData(query, Some((&mut ready as *mut windows::core::BOOL).cast()), 4, D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32)?;
++        }
++        if !ready.as_bool() { return Ok(None); }
++        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++        if let Err(error) = unsafe { context.Map(texture, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut mapped)) } {
++            if error.code().0 as u32 == 0x887a000a { return Ok(None); }
++            return Err(error.into());
++        }
++        let width = *width;
++        let height = *height;
++        let stride = width as usize * 4;
++        let mut bgra = vec![0; stride * height as usize];
++        unsafe {
++            for row in 0..height as usize {
++                std::ptr::copy_nonoverlapping(mapped.pData.cast::<u8>().add(row * mapped.RowPitch as usize), bgra.as_mut_ptr().add(row * stride), stride);
++            }
++            context.Unmap(texture, 0);
++        }
++        self.frame_capture = None;
++        Ok(Some(crate::windows_graphics::WindowsFrame { width, height, bgra }))
++    }
++
++    pub(crate) fn rebuild_graphics(&mut self) -> Result<()> {
++        anyhow::ensure!(std::thread::current().id() == self.graphics_thread, "wrong graphics thread");
++        self.frame_capture = None;
++        self.frame_capture_requested = false;
++        let devices = DirectXDevices::new()?;
++        self.handle_device_lost_impl(&devices)
++    }
++
++    fn capture_frame(&mut self) -> Result<()> {
++        if !self.frame_capture_requested { return Ok(()); }
++        let width = self.resources.width;
++        let height = self.resources.height;
++        anyhow::ensure!(width as u64 * height as u64 * 4 <= 128 * 1024 * 1024, "diagnostic frame exceeds readback budget");
++        let mut texture = None;
++        let mut query = None;
++        unsafe {
++            self.devices.device.CreateTexture2D(&D3D11_TEXTURE2D_DESC {
++                Width: width, Height: height, MipLevels: 1, ArraySize: 1,
++                Format: RENDER_TARGET_FORMAT, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                Usage: D3D11_USAGE_STAGING, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
++                ..Default::default()
++            }, None, Some(&mut texture))?;
++            self.devices.device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query))?;
++        }
++        let texture = texture.context("missing frame staging texture")?;
++        let query = query.context("missing frame completion query")?;
++        unsafe {
++            self.devices.device_context.CopyResource(&texture, &*self.resources.render_target);
++            self.devices.device_context.End(&query);
++            self.devices.device_context.Flush();
++        }
++        self.frame_capture = Some((texture, query, width, height));
++        self.frame_capture_requested = false;
++        Ok(())
++    }
++
++    pub(crate) fn with_windows_graphics(
++        &mut self,
++        callback: &mut dyn FnMut(&crate::windows_graphics::WindowsGraphicsContext<'_>) -> Result<()>,
++    ) -> Result<()> {
++        anyhow::ensure!(
++            std::thread::current().id() == self.graphics_thread,
++            "D3D11 access must remain on the GPUI graphics thread"
++        );
++        let context: ID3D11DeviceContext1 = self.devices.device_context.cast()?;
++        let mut previous = None;
++        unsafe { context.SwapDeviceContextState(&self.external_context_state, Some(&mut previous)) };
++        let restore = ContextStateRestore { context, previous };
++        let result = callback(&crate::windows_graphics::WindowsGraphicsContext {
++            device: &self.devices.device,
++            immediate_context: &self.devices.device_context,
++            device_epoch: self.device_epoch,
++            _thread_bound: std::marker::PhantomData,
++        });
++        drop(restore);
++        result
++    }
++
+     fn pre_draw(&self) -> Result<()> {
+         update_buffer(
+             &self.devices.device_context,
+@@ -202,8 +360,18 @@ impl DirectXRenderer {
+ 
+     #[inline]
+     fn present(&mut self) -> Result<()> {
+-        let result = unsafe { self.resources.swap_chain.Present(0, DXGI_PRESENT(0)) };
+-        result.ok().context("Presenting swap chain failed")
++        let result = unsafe { self.resources.swap_chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT) };
++        self.presentation.finish(result)?;
++        self.frame_admitted = self.presentation.pending;
++        Ok(())
++    }
++
++    pub(crate) fn presentation_count(&self) -> u64 {
++        self.presentation.completed
++    }
++
++    pub(crate) fn presentation_pending(&self) -> bool {
++        self.presentation.pending
+     }
+ 
+     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) {
+@@ -257,6 +425,7 @@ impl DirectXRenderer {
+         )?;
+         let globals = DirectXGlobalElements::new(&devices.device)?;
+         let pipelines = DirectXRenderPipelines::new(&devices.device)?;
++        let external_context_state = create_external_context_state(&devices.device)?;
+ 
+         let direct_composition = if disable_direct_composition {
+             None
+@@ -271,9 +440,13 @@ impl DirectXRenderer {
+             .handle_device_lost(&devices.device, &devices.device_context);
+         self.devices = devices;
+         self.resources = resources;
++        self.frame_admitted = false;
++        self.presentation.pending = true;
+         self.globals = globals;
+         self.pipelines = pipelines;
+         self.direct_composition = direct_composition;
++        self.external_context_state = external_context_state;
++        self.device_epoch = self.device_epoch.checked_add(1).context("device epoch exhausted")?;
+ 
+         unsafe {
+             self.devices
+@@ -284,6 +457,14 @@ impl DirectXRenderer {
+     }
+ 
+     pub(crate) fn draw(&mut self, scene: &Scene) -> Result<()> {
++        self.presentation.pending = true;
++        if !self.frame_admitted {
++            match unsafe { WaitForSingleObject(HANDLE(self.resources.frame_latency.as_raw_handle()), 0) } {
++                WAIT_OBJECT_0 => self.frame_admitted = true,
++                WAIT_TIMEOUT => return Ok(()),
++                _ => anyhow::bail!("swap-chain frame admission failed"),
++            }
++        }
+         self.pre_draw()?;
+         for batch in scene.batches() {
+             match batch {
+@@ -312,6 +493,7 @@ impl DirectXRenderer {
+                     scene.polychrome_sprites.len(),
+                     scene.surfaces.len(),))?;
+         }
++        self.capture_frame()?;
+         self.present()
+     }
+ 
+@@ -323,6 +505,7 @@ impl DirectXRenderer {
+         }
+         self.resources.width = width;
+         self.resources.height = height;
++        self.frame_admitted = false;
+ 
+         // Clear the render target before resizing
+         unsafe { self.devices.device_context.OMSetRenderTargets(None, None) };
+@@ -341,7 +524,7 @@ impl DirectXRenderer {
+                     width,
+                     height,
+                     RENDER_TARGET_FORMAT,
+-                    DXGI_SWAP_CHAIN_FLAG(0),
++                    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+                 )
+                 .context("Failed to resize swap chain")?;
+         }
+@@ -570,8 +753,41 @@ impl DirectXRenderer {
+     }
+ 
+     fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
+-        if surfaces.is_empty() {
+-            return Ok(());
++        for surface in surfaces {
++            if surface.windows_surface.device_epoch != self.device_epoch {
++                continue;
++            }
++            anyhow::ensure!(
++                surface.windows_surface.thread == self.graphics_thread,
++                "surface belongs to another graphics thread"
++            );
++            let device = unsafe { surface.windows_surface.texture.GetDevice()? };
++            anyhow::ensure!(
++                device.as_raw() == self.devices.device.as_raw(),
++                "surface belongs to another D3D11 device"
++            );
++            self.pipelines.surfaces.update_buffer(
++                &self.devices.device,
++                &self.devices.device_context,
++                &[SurfaceSprite {
++                    bounds: surface.bounds,
++                    content_mask: surface.content_mask.clone(),
++                    opacity: surface.opacity,
++                    pad: [0.0; 3],
++                }],
++            )?;
++            self.pipelines.surfaces.draw_with_texture(
++                &self.devices.device_context,
++                &[Some(surface.windows_surface.shader_view.clone())],
++                &self.resources.viewport,
++                &self.globals.global_params_buffer,
++                &self.globals.sampler,
++                1,
++            )?;
++            unsafe {
++                self.devices.device_context.VSSetShaderResources(0, Some(&[None]));
++                self.devices.device_context.PSSetShaderResources(0, Some(&[None]));
++            }
+         }
+         Ok(())
+     }
+@@ -670,6 +886,11 @@ impl DirectXResources {
+                 height,
+             )?
+         };
++        let latency_chain: IDXGISwapChain2 = swap_chain.cast()?;
++        unsafe { latency_chain.SetMaximumFrameLatency(1)? };
++        let latency_handle = unsafe { latency_chain.GetFrameLatencyWaitableObject() };
++        anyhow::ensure!(!latency_handle.is_invalid(), "swap-chain frame admission handle missing");
++        let frame_latency = unsafe { OwnedHandle::from_raw_handle(latency_handle.0) };
+ 
+         let (
+             render_target,
+@@ -684,6 +905,7 @@ impl DirectXResources {
+ 
+         Ok(ManuallyDrop::new(Self {
+             swap_chain,
++            frame_latency,
+             render_target,
+             render_target_view,
+             path_intermediate_texture,
+@@ -774,6 +996,13 @@ impl DirectXRenderPipelines {
+             16,
+             create_blend_state(device)?,
+         )?;
++        let surfaces = PipelineState::new(
++            device,
++            "windows_surface_pipeline",
++            ShaderModule::Surface,
++            1,
++            create_blend_state_for_path_rasterization(device)?,
++        )?;
+ 
+         Ok(Self {
+             shadow_pipeline,
+@@ -783,6 +1012,7 @@ impl DirectXRenderPipelines {
+             underline_pipeline,
+             mono_sprites,
+             poly_sprites,
++            surfaces,
+         })
+     }
+ }
+@@ -994,6 +1224,42 @@ struct PathSprite {
+     bounds: Bounds<ScaledPixels>,
+ }
+ 
++#[derive(Clone)]
++#[repr(C)]
++struct SurfaceSprite {
++    bounds: Bounds<ScaledPixels>,
++    content_mask: ContentMask<ScaledPixels>,
++    opacity: f32,
++    pad: [f32; 3],
++}
++
++struct ContextStateRestore {
++    context: ID3D11DeviceContext1,
++    previous: Option<ID3DDeviceContextState>,
++}
++
++impl Drop for ContextStateRestore {
++    fn drop(&mut self) {
++        unsafe { self.context.SwapDeviceContextState(self.previous.as_ref(), None) };
++    }
++}
++
++fn create_external_context_state(device: &ID3D11Device) -> Result<ID3DDeviceContextState> {
++    let device1: ID3D11Device1 = device.cast()?;
++    let mut state = None;
++    unsafe {
++        device1.CreateDeviceContextState(
++            0,
++            &[device.GetFeatureLevel()],
++            D3D11_SDK_VERSION,
++            &ID3D11Device::IID,
++            None,
++            Some(&mut state),
++        )?;
++    }
++    state.context("creating an isolated chart context state")
++}
++
+ impl Drop for DirectXRenderer {
+     fn drop(&mut self) {
+         #[cfg(debug_assertions)]
+@@ -1039,7 +1305,7 @@ fn create_swap_chain_for_composition(
+         Scaling: DXGI_SCALING_STRETCH,
+         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+-        Flags: 0,
++        Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
+     };
+     Ok(unsafe { dxgi_factory.CreateSwapChainForComposition(device, &desc, None)? })
+ }
+@@ -1067,7 +1333,7 @@ fn create_swap_chain(
+         Scaling: DXGI_SCALING_NONE,
+         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+         AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+-        Flags: 0,
++        Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
+     };
+     let swap_chain =
+         unsafe { dxgi_factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None) }?;
+@@ -1410,6 +1676,7 @@ pub(crate) mod shader_resources {
+         MonochromeSprite,
+         PolychromeSprite,
+         EmojiRasterization,
++        Surface,
+     }
+ 
+     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+@@ -1483,6 +1750,10 @@ pub(crate) mod shader_resources {
+                     ShaderTarget::Vertex => EMOJI_RASTERIZATION_VERTEX_BYTES,
+                     ShaderTarget::Fragment => EMOJI_RASTERIZATION_FRAGMENT_BYTES,
+                 },
++                ShaderModule::Surface => match target {
++                    ShaderTarget::Vertex => SURFACE_VERTEX_BYTES,
++                    ShaderTarget::Fragment => SURFACE_FRAGMENT_BYTES,
++                },
+             };
+             Self { inner: bytes }
+         }
+@@ -1569,6 +1840,7 @@ pub(crate) mod shader_resources {
+                 ShaderModule::MonochromeSprite => "monochrome_sprite",
+                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                 ShaderModule::EmojiRasterization => "emoji_rasterization",
++                ShaderModule::Surface => "surface",
+             }
+         }
+     }
+diff --git a/src/platform/windows/directx_renderer/sprite_tests.rs b/src/platform/windows/directx_renderer/sprite_tests.rs
+new file mode 100644
+index 0000000..61825df
+--- /dev/null
++++ b/src/platform/windows/directx_renderer/sprite_tests.rs
+@@ -0,0 +1,502 @@
++use super::{
++    DirectXDevices, DirectXGlobalElements, DirectXRenderer, GlobalParams, PipelineState,
++    RENDER_TARGET_FORMAT, Result, ShaderModule, create_blend_state, set_rasterizer_state,
++    update_buffer,
++};
++use crate::{
++    AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, DevicePixels, FontWeight,
++    MonochromeSprite, PlatformTextSystem, Point, RenderGlyphParams, ScaledPixels, SvgAlphaMode,
++    TileId, TransformationMatrix, font, platform::windows::DirectWriteTextSystem, point, px, rgb,
++    size,
++};
++use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
++
++const FRAME_SIZE: u32 = 64;
++const ATLAS_SIZE: u32 = 32;
++
++struct SpriteTestRenderer {
++    devices: DirectXDevices,
++    globals: DirectXGlobalElements,
++    pipeline: PipelineState<MonochromeSprite>,
++    target: ID3D11Texture2D,
++    target_view: [Option<ID3D11RenderTargetView>; 1],
++    staging: ID3D11Texture2D,
++    frame_size: u32,
++    atlas_size: u32,
++}
++
++impl SpriteTestRenderer {
++    fn new(frame_size: u32, atlas_size: u32) -> Result<Self> {
++        let devices = DirectXDevices::new()?;
++        let device = &devices.device;
++        let globals = DirectXGlobalElements::new(device)?;
++        let pipeline = PipelineState::new(
++            device,
++            "sprite_test",
++            ShaderModule::MonochromeSprite,
++            1,
++            create_blend_state(device)?,
++        )?;
++        let desc = D3D11_TEXTURE2D_DESC {
++            Width: frame_size,
++            Height: frame_size,
++            MipLevels: 1,
++            ArraySize: 1,
++            Format: RENDER_TARGET_FORMAT,
++            SampleDesc: DXGI_SAMPLE_DESC {
++                Count: 1,
++                Quality: 0,
++            },
++            Usage: D3D11_USAGE_DEFAULT,
++            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
++            ..Default::default()
++        };
++        let mut target = None;
++        let mut target_view = None;
++        let mut staging = None;
++        unsafe {
++            device.CreateTexture2D(&desc, None, Some(&mut target))?;
++            device.CreateRenderTargetView(
++                target.as_ref().unwrap(),
++                None,
++                Some(&mut target_view),
++            )?;
++            device.CreateTexture2D(
++                &D3D11_TEXTURE2D_DESC {
++                    Usage: D3D11_USAGE_STAGING,
++                    BindFlags: 0,
++                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
++                    ..desc
++                },
++                None,
++                Some(&mut staging),
++            )?;
++        }
++        set_rasterizer_state(device, &devices.device_context)?;
++        let font = DirectXRenderer::get_font_info();
++        update_buffer(
++            &devices.device_context,
++            globals.global_params_buffer[0].as_ref().unwrap(),
++            &[GlobalParams {
++                gamma_ratios: font.gamma_ratios,
++                viewport_size: [frame_size as f32; 2],
++                grayscale_enhanced_contrast: font.grayscale_enhanced_contrast,
++                _pad: 0,
++            }],
++        )?;
++        Ok(Self {
++            devices,
++            globals,
++            pipeline,
++            target: target.unwrap(),
++            target_view: [target_view],
++            staging: staging.unwrap(),
++            frame_size,
++            atlas_size,
++        })
++    }
++
++    fn atlas_view(
++        &self,
++        tile: &AtlasTile,
++        alpha: &[u8],
++        neighbor: u8,
++    ) -> Result<[Option<ID3D11ShaderResourceView>; 1]> {
++        let mut bytes = vec![neighbor; (self.atlas_size * self.atlas_size) as usize];
++        let bounds = tile.bounds;
++        for y in 0..bounds.size.height.0 as usize {
++            let start = (bounds.origin.y.0 as usize + y) * self.atlas_size as usize
++                + bounds.origin.x.0 as usize;
++            let width = bounds.size.width.0 as usize;
++            bytes[start..start + width].copy_from_slice(&alpha[y * width..(y + 1) * width]);
++        }
++        let mut texture = None;
++        let mut view = None;
++        unsafe {
++            self.devices.device.CreateTexture2D(
++                &D3D11_TEXTURE2D_DESC {
++                    Width: self.atlas_size,
++                    Height: self.atlas_size,
++                    MipLevels: 1,
++                    ArraySize: 1,
++                    Format: DXGI_FORMAT_R8_UNORM,
++                    SampleDesc: DXGI_SAMPLE_DESC {
++                        Count: 1,
++                        Quality: 0,
++                    },
++                    Usage: D3D11_USAGE_IMMUTABLE,
++                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
++                    ..Default::default()
++                },
++                Some(&D3D11_SUBRESOURCE_DATA {
++                    pSysMem: bytes.as_ptr().cast(),
++                    SysMemPitch: self.atlas_size,
++                    SysMemSlicePitch: 0,
++                }),
++                Some(&mut texture),
++            )?;
++            self.devices.device.CreateShaderResourceView(
++                texture.as_ref().unwrap(),
++                None,
++                Some(&mut view),
++            )?;
++        }
++        Ok([view])
++    }
++
++    fn draw(
++        &mut self,
++        sprite: &MonochromeSprite,
++        atlas: &[Option<ID3D11ShaderResourceView>],
++        background: [f32; 4],
++    ) -> Result<Vec<u8>> {
++        let context = &self.devices.device_context;
++        unsafe {
++            context.ClearRenderTargetView(self.target_view[0].as_ref().unwrap(), &background);
++            context.OMSetRenderTargets(Some(&self.target_view), None);
++        }
++        self.pipeline
++            .update_buffer(&self.devices.device, context, std::slice::from_ref(sprite))?;
++        self.pipeline.draw_with_texture(
++            context,
++            atlas,
++            &[D3D11_VIEWPORT {
++                Width: self.frame_size as f32,
++                Height: self.frame_size as f32,
++                MaxDepth: 1.0,
++                ..Default::default()
++            }],
++            &self.globals.global_params_buffer,
++            &self.globals.sampler,
++            1,
++        )?;
++        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++        let mut bytes = vec![0; (self.frame_size * self.frame_size * 4) as usize];
++        unsafe {
++            context.CopyResource(&self.staging, &self.target);
++            context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
++            for y in 0..self.frame_size as usize {
++                std::ptr::copy_nonoverlapping(
++                    mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize),
++                    bytes.as_mut_ptr().add(y * self.frame_size as usize * 4),
++                    self.frame_size as usize * 4,
++                );
++            }
++            context.Unmap(&self.staging, 0);
++        }
++        Ok(bytes)
++    }
++}
++
++#[test]
++fn monochrome_sprite_sampling_isolated_from_neighboring_texels() -> Result<()> {
++    let mut renderer = SpriteTestRenderer::new(FRAME_SIZE, ATLAS_SIZE)?;
++    let mut differing_pixels = 0;
++    let mut comparisons = 0;
++    let mut maximum_delta = 0;
++    for (width, height, opaque) in [(18, 22, false), (18, 22, true), (1, 1, true)] {
++        let alpha: Vec<u8> = (0..width * height)
++            .map(|i| {
++                if opaque
++                    || (2..width - 2).contains(&(i % width))
++                        && (2..height - 2).contains(&(i / width))
++                {
++                    255
++                } else {
++                    0
++                }
++            })
++            .collect();
++        // Include the atlas boundary to exercise WRAP as well as neighboring allocations.
++        for origin in [
++            point(DevicePixels(3), DevicePixels(4)),
++            point(DevicePixels(0), DevicePixels(0)),
++        ] {
++            let tile = AtlasTile {
++                texture_id: AtlasTextureId {
++                    index: 0,
++                    kind: AtlasTextureKind::Monochrome,
++                },
++                tile_id: TileId(0),
++                padding: 0,
++                bounds: Bounds::new(origin, size(DevicePixels(width), DevicePixels(height))),
++            };
++            let clean = renderer.atlas_view(&tile, &alpha, 0)?;
++            let poisoned = renderer.atlas_view(&tile, &alpha, 255)?;
++            for scale in [0.5, 1.0, 1.25, 2.0] {
++                for mode in [SvgAlphaMode::ContrastCorrected, SvgAlphaMode::Coverage] {
++                    for color in [0x5c35ff, 0x13151a] {
++                        for phase in 0..=32 {
++                            let fraction = phase as f32 / 32.0;
++                            let sprite = MonochromeSprite {
++                                order: 0,
++                                alpha_mode: mode as u32,
++                                bounds: Bounds::new(
++                                    point(ScaledPixels(8.0), ScaledPixels(8.0)),
++                                    size(
++                                        ScaledPixels(width as f32 * scale),
++                                        ScaledPixels(height as f32 * scale),
++                                    ),
++                                ),
++                                content_mask: ContentMask {
++                                    bounds: Bounds::new(
++                                        Point::default(),
++                                        size(
++                                            ScaledPixels(FRAME_SIZE as f32),
++                                            ScaledPixels(FRAME_SIZE as f32),
++                                        ),
++                                    ),
++                                },
++                                color: rgb(color).into(),
++                                tile: tile.clone(),
++                                transformation: TransformationMatrix::unit().translate(point(
++                                    ScaledPixels(fraction),
++                                    ScaledPixels(1.0 - fraction),
++                                )),
++                            };
++                            let expected = renderer.draw(&sprite, &clean, [1.0; 4])?;
++                            let actual = renderer.draw(&sprite, &poisoned, [1.0; 4])?;
++                            // The normal-size tile must still draw; isolation must not hide the sprite.
++                            if width > 1 || scale >= 1.0 {
++                                assert!(
++                                    expected.chunks_exact(4).any(|pixel| pixel[..3] != [255; 3])
++                                );
++                            }
++                            let differences = expected
++                                .chunks_exact(4)
++                                .zip(actual.chunks_exact(4))
++                                .filter(|(a, b)| a != b)
++                                .count();
++                            maximum_delta = maximum_delta.max(
++                                expected
++                                    .iter()
++                                    .zip(&actual)
++                                    .map(|(a, b)| a.abs_diff(*b))
++                                    .max()
++                                    .unwrap(),
++                            );
++                            differing_pixels += differences;
++                            comparisons += 1;
++                            if differences > 0 && differing_pixels == differences {
++                                if let Some(directory) = std::env::var_os("GPUI_SPRITE_REPORT_DIR")
++                                {
++                                    for (name, bytes) in
++                                        [("clean.bgra", &expected), ("poisoned.bgra", &actual)]
++                                    {
++                                        std::fs::write(
++                                            std::path::Path::new(&directory).join(name),
++                                            bytes,
++                                        )?;
++                                    }
++                                    eprintln!(
++                                        "first differing frame: {width}x{height}, scale={scale}, phase={phase}, mode={mode:?}"
++                                    );
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    eprintln!(
++        "sprite sampling: comparisons={comparisons}, differing_pixels={differing_pixels}, maximum_channel_delta={maximum_delta}"
++    );
++    assert_eq!(
++        differing_pixels, 0,
++        "atlas neighbors must not affect any sprite pixel"
++    );
++    Ok(())
++}
++
++#[test]
++fn monochrome_sprite_sampling_preserves_texel_centers_and_single_texel_tiles() -> Result<()> {
++    let mut renderer = SpriteTestRenderer::new(FRAME_SIZE, ATLAS_SIZE)?;
++    for (width, display_width, alpha) in [
++        (
++            8,
++            8,
++            (0..64).map(|i| (i * 37 % 256) as u8).collect::<Vec<_>>(),
++        ),
++        (1, 4, vec![255]),
++        (8, 8, vec![0; 64]),
++    ] {
++        let tile = AtlasTile {
++            texture_id: AtlasTextureId {
++                index: 0,
++                kind: AtlasTextureKind::Monochrome,
++            },
++            tile_id: TileId(0),
++            padding: 0,
++            bounds: Bounds::new(
++                point(DevicePixels(3), DevicePixels(4)),
++                size(DevicePixels(width), DevicePixels(width)),
++            ),
++        };
++        let atlas = renderer.atlas_view(&tile, &alpha, 255)?;
++        let sprite = MonochromeSprite {
++            order: 0,
++            alpha_mode: SvgAlphaMode::Coverage as u32,
++            bounds: Bounds::new(
++                point(ScaledPixels(8.0), ScaledPixels(8.0)),
++                size(
++                    ScaledPixels(display_width as f32),
++                    ScaledPixels(display_width as f32),
++                ),
++            ),
++            content_mask: ContentMask {
++                bounds: Bounds::new(
++                    Point::default(),
++                    size(
++                        ScaledPixels(FRAME_SIZE as f32),
++                        ScaledPixels(FRAME_SIZE as f32),
++                    ),
++                ),
++            },
++            color: rgb(0).into(),
++            tile,
++            transformation: TransformationMatrix::unit(),
++        };
++        let frame = renderer.draw(&sprite, &atlas, [1.0; 4])?;
++        for y in 0..FRAME_SIZE as usize {
++            for x in 0..FRAME_SIZE as usize {
++                let expected = if (8..8 + display_width).contains(&(x as i32))
++                    && (8..8 + display_width).contains(&(y as i32))
++                {
++                    255 - alpha[if width == 1 {
++                        0
++                    } else {
++                        (y - 8) * width as usize + x - 8
++                    }]
++                } else {
++                    255
++                };
++                let start = (y * FRAME_SIZE as usize + x) * 4;
++                assert_eq!(
++                    &frame[start..start + 4],
++                    &[expected, expected, expected, 255],
++                    "tile {width}x{width}, pixel ({x}, {y})"
++                );
++            }
++        }
++    }
++    Ok(())
++}
++
++#[test]
++fn monochrome_sprite_sampling_real_chinese_glyphs_stays_isolated_at_rest() -> Result<()> {
++    let mut renderer = SpriteTestRenderer::new(256, 256)?;
++    let text = DirectWriteTextSystem::new(&renderer.devices)?;
++    let mut descriptor = font("Microsoft YaHei UI");
++    descriptor.weight = FontWeight::BOLD;
++    let font_id = text.font_id(&descriptor)?;
++    let mut comparisons = 0;
++    let mut idle_comparisons = 0;
++    let mut differing_frames = 0;
++    for character in ['灵', '敏'] {
++        let glyph_id = text.glyph_for_char(font_id, character).unwrap();
++        assert_ne!(glyph_id.0, 0, "the test font must contain {character}");
++        for font_size in [68.0 * 116.0 / 144.0, 68.0] {
++            for scale_factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
++                for x in 0..crate::SUBPIXEL_VARIANTS_X {
++                    for y in 0..crate::SUBPIXEL_VARIANTS_Y {
++                        let params = RenderGlyphParams {
++                            font_id,
++                            glyph_id,
++                            font_size: px(font_size),
++                            subpixel_variant: point(x, y),
++                            scale_factor,
++                            is_emoji: false,
++                        };
++                        let raster_bounds = text.glyph_raster_bounds(&params)?;
++                        let (raster_size, alpha) = text.rasterize_glyph(&params, raster_bounds)?;
++                        let tile = AtlasTile {
++                            texture_id: AtlasTextureId {
++                                index: 0,
++                                kind: AtlasTextureKind::Monochrome,
++                            },
++                            tile_id: TileId(0),
++                            padding: 0,
++                            bounds: Bounds::new(
++                                point(DevicePixels(3), DevicePixels(4)),
++                                raster_size,
++                            ),
++                        };
++                        let clean = renderer.atlas_view(&tile, &alpha, 0)?;
++                        let poisoned = renderer.atlas_view(&tile, &alpha, 255)?;
++                        for (ink, background) in [
++                            (0xffffff, [0.0, 0.0, 0.0, 1.0]),
++                            (0x1e3a89, [0.0, 0.0, 0.0, 1.0]),
++                            (0x000000, [30.0 / 255.0, 58.0 / 255.0, 137.0 / 255.0, 1.0]),
++                        ] {
++                            // End with repeated zero offsets while only atlas neighbors change.
++                            let mut settled = None;
++                            for offset in [-0.96875, -0.75, -0.5, -0.25, -0.03125, 0.0, 0.0] {
++                                let sprite = MonochromeSprite {
++                                    order: 0,
++                                    alpha_mode: SvgAlphaMode::ContrastCorrected as u32,
++                                    bounds: Bounds::new(
++                                        point(ScaledPixels(16.0), ScaledPixels(16.0)),
++                                        raster_size.map(|p| ScaledPixels(p.0 as f32)),
++                                    ),
++                                    content_mask: ContentMask {
++                                        bounds: Bounds::new(
++                                            Point::default(),
++                                            size(ScaledPixels(256.0), ScaledPixels(256.0)),
++                                        ),
++                                    },
++                                    color: rgb(ink).into(),
++                                    tile: tile.clone(),
++                                    transformation: TransformationMatrix::unit()
++                                        .translate(point(ScaledPixels(0.0), ScaledPixels(offset))),
++                                };
++                                let expected = renderer.draw(&sprite, &clean, background)?;
++                                let actual = renderer.draw(&sprite, &poisoned, background)?;
++                                if expected != actual {
++                                    differing_frames += 1;
++                                    if differing_frames == 1 {
++                                        eprintln!(
++                                            "glyph leak: {character}, font_size={font_size}, scale={scale_factor}, variant=({x},{y}), offset={offset}"
++                                        );
++                                        if let Some(directory) =
++                                            std::env::var_os("GPUI_SPRITE_REPORT_DIR")
++                                        {
++                                            for (name, bytes) in [
++                                                ("glyph-clean.bgra", &expected),
++                                                ("glyph-poisoned.bgra", &actual),
++                                            ] {
++                                                std::fs::write(
++                                                    std::path::Path::new(&directory).join(name),
++                                                    bytes,
++                                                )?;
++                                            }
++                                        }
++                                    }
++                                }
++                                comparisons += 1;
++                                if offset == 0.0 {
++                                    idle_comparisons += 1;
++                                    if let Some(previous) = settled.as_ref() {
++                                        assert_eq!(
++                                            previous, &expected,
++                                            "settled glyph must not change across redraws"
++                                        );
++                                    }
++                                    settled = Some(expected);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    eprintln!(
++        "Chinese glyph sampling: comparisons={comparisons}, idle_comparisons={idle_comparisons}, differing_frames={differing_frames}"
++    );
++    assert_eq!(
++        differing_frames, 0,
++        "atlas neighbors must not draw below or beside a cached glyph"
++    );
++    Ok(())
++}
+diff --git a/src/platform/windows/events.rs b/src/platform/windows/events.rs
+index 9c10dce..30c86d6 100644
+--- a/src/platform/windows/events.rs
++++ b/src/platform/windows/events.rs
+@@ -866,11 +866,25 @@ impl WindowsWindowInner {
+ 
+         let mut lock = self.state.borrow_mut();
+         if let Some(mut callback) = lock.callbacks.hit_test_window_control.take() {
++            let scale_factor = lock.scale_factor;
+             drop(lock);
+-            let area = callback();
++            let mut position = POINT {
++                x: lparam.signed_loword().into(),
++                y: lparam.signed_hiword().into(),
++            };
++            let area = if unsafe { ScreenToClient(handle, &mut position) }.as_bool() {
++                callback(logical_point(
++                    position.x as f32,
++                    position.y as f32,
++                    scale_factor,
++                ))
++            } else {
++                None
++            };
+             self.state.borrow_mut().callbacks.hit_test_window_control = Some(callback);
+             if let Some(area) = area {
+                 return match area {
++                    WindowControlArea::Client => Some(HTCLIENT as _),
+                     WindowControlArea::Drag => Some(HTCAPTION as _),
+                     WindowControlArea::Close => Some(HTCLOSE as _),
+                     WindowControlArea::Max => Some(HTMAXBUTTON as _),
+diff --git a/src/platform/windows/shaders.hlsl b/src/platform/windows/shaders.hlsl
+index d6168ee..f9752ba 100644
+--- a/src/platform/windows/shaders.hlsl
++++ b/src/platform/windows/shaders.hlsl
+@@ -1072,7 +1072,7 @@ float4 underline_fragment(UnderlineFragmentInput input): SV_Target {
+ 
+ struct MonochromeSprite {
+     uint order;
+-    uint pad;
++    uint alpha_mode;
+     Bounds bounds;
+     Bounds content_mask;
+     Hsla color;
+@@ -1085,6 +1085,8 @@ struct MonochromeSpriteVertexOutput {
+     float2 tile_position: POSITION;
+     nointerpolation float4 color: COLOR;
+     float4 clip_distance: SV_ClipDistance;
++    nointerpolation float coverage: TEXCOORD0;
++    nointerpolation float4 tile_sample_bounds: TEXCOORD1;
+ };
+ 
+ struct MonochromeSpriteFragmentInput {
+@@ -1092,6 +1094,8 @@ struct MonochromeSpriteFragmentInput {
+     float2 tile_position: POSITION;
+     nointerpolation float4 color: COLOR;
+     float4 clip_distance: SV_ClipDistance;
++    nointerpolation float coverage: TEXCOORD0;
++    nointerpolation float4 tile_sample_bounds: TEXCOORD1;
+ };
+ 
+ StructuredBuffer<MonochromeSprite> mono_sprites: register(t1);
+@@ -1110,13 +1114,23 @@ MonochromeSpriteVertexOutput monochrome_sprite_vertex(uint vertex_id: SV_VertexI
+     output.tile_position = tile_position;
+     output.color = color;
+     output.clip_distance = clip_distance;
++    output.coverage = float(sprite.alpha_mode);
++    float2 atlas_size;
++    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
++    float2 tile_origin = float2(sprite.tile.bounds.origin);
++    float2 tile_size = float2(sprite.tile.bounds.size);
++    output.tile_sample_bounds = float4(tile_origin + 0.5, tile_origin + tile_size - 0.5)
++        / atlas_size.xyxy;
+     return output;
+ }
+ 
+ float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
+-    float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
++    // Clamp after interpolation so filtering stays inside the tile without rescaling its UVs.
++    float2 tile_position = clamp(input.tile_position, input.tile_sample_bounds.xy,
++        input.tile_sample_bounds.zw);
++    float sample = t_sprite.Sample(s_sprite, tile_position).r;
+     float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
+-    return float4(input.color.rgb, input.color.a * alpha_corrected);
++    return float4(input.color.rgb, input.color.a * lerp(alpha_corrected, sample, input.coverage));
+ }
+ 
+ /*
+@@ -1180,3 +1194,34 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
+     color.a *= sprite.opacity * saturate(0.5 - distance);
+     return color;
+ }
++
++struct SurfaceSprite {
++    Bounds bounds;
++    Bounds content_mask;
++    float opacity;
++    float3 pad;
++};
++
++StructuredBuffer<SurfaceSprite> surfaces: register(t1);
++
++struct SurfaceVertexOutput {
++    float4 position: SV_Position;
++    float2 uv: TEXCOORD0;
++    nointerpolation uint surface_id: TEXCOORD1;
++    float4 clip_distance: SV_ClipDistance;
++};
++
++SurfaceVertexOutput surface_vertex(uint vertex_id: SV_VertexID, uint surface_id: SV_InstanceID) {
++    float2 unit = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
++    SurfaceSprite surface = surfaces[surface_id];
++    SurfaceVertexOutput output;
++    output.position = to_device_position(unit, surface.bounds);
++    output.uv = unit;
++    output.surface_id = surface_id;
++    output.clip_distance = distance_from_clip_rect(unit, surface.bounds, surface.content_mask);
++    return output;
++}
++
++float4 surface_fragment(SurfaceVertexOutput input): SV_Target {
++    return t_sprite.Sample(s_sprite, input.uv) * surfaces[input.surface_id].opacity;
++}
+diff --git a/src/platform/windows/vsync.rs b/src/platform/windows/vsync.rs
+index 73c32cf..81404f8 100644
+--- a/src/platform/windows/vsync.rs
++++ b/src/platform/windows/vsync.rs
+@@ -61,21 +61,57 @@ fn get_dwm_interval() -> Result<Duration> {
+         ..Default::default()
+     };
+     unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing_info) }?;
+-    let interval = retrieve_duration(timing_info.qpcRefreshPeriod, *QPC_TICKS_PER_SECOND);
++    Ok(refresh_interval(
++        timing_info.qpcRefreshPeriod,
++        *QPC_TICKS_PER_SECOND,
++        timing_info.rateRefresh.uiDenominator as u64,
++        timing_info.rateRefresh.uiNumerator as u64,
++    ))
++}
++
++fn refresh_interval(qpc_period: u64, qpc_frequency: u64, denominator: u64, numerator: u64) -> Duration {
+     // Check for interval values that are impossibly low. A 29 microsecond
+     // interval was seen (from a qpcRefreshPeriod of 60).
+-    if interval < VSYNC_INTERVAL_THRESHOLD {
+-        Ok(retrieve_duration(
+-            timing_info.rateRefresh.uiDenominator as u64,
+-            timing_info.rateRefresh.uiNumerator as u64,
+-        ))
+-    } else {
+-        Ok(interval)
+-    }
++    retrieve_duration(qpc_period, qpc_frequency)
++        .filter(|interval| *interval >= VSYNC_INTERVAL_THRESHOLD)
++        .or_else(|| {
++            retrieve_duration(denominator, numerator)
++                .filter(|interval| *interval >= VSYNC_INTERVAL_THRESHOLD)
++        })
++        .unwrap_or(DEFAULT_VSYNC_INTERVAL)
+ }
+ 
+ #[inline]
+-fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Duration {
+-    let ticks_per_microsecond = ticks_per_second / 1_000_000;
+-    Duration::from_micros(counts / ticks_per_microsecond)
++fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Option<Duration> {
++    if ticks_per_second == 0 {
++        return None;
++    }
++    Some(Duration::new(
++        counts / ticks_per_second,
++        ((counts % ticks_per_second) as u128 * 1_000_000_000 / ticks_per_second as u128) as u32,
++    ))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn vsync_fallback_preserves_refresh_fractions_and_survives_invalid_timing() {
++        for (denominator, numerator, nanos) in [
++            (1, 60, 16_666_666),
++            (1001, 60_000, 16_683_333),
++            (1, 360, 2_777_777),
++        ] {
++            assert_eq!(
++                refresh_interval(60, 10_000_000, denominator, numerator),
++                Duration::from_nanos(nanos)
++            );
++        }
++        assert_eq!(refresh_interval(166_667, 10_000_000, 0, 0), Duration::from_nanos(16_666_700));
++        for args in [(0, 0, 0, 0), (0, 10_000_000, 1, 0), (1, 10_000_000, 0, 60)] {
++            assert_eq!(refresh_interval(args.0, args.1, args.2, args.3), DEFAULT_VSYNC_INTERVAL);
++        }
++        assert_eq!(retrieve_duration(u64::MAX, 1), Some(Duration::from_secs(u64::MAX)));
++    }
+ }
+diff --git a/src/platform/windows/window.rs b/src/platform/windows/window.rs
+index e765fa1..f55e555 100644
+--- a/src/platform/windows/window.rs
++++ b/src/platform/windows/window.rs
+@@ -335,7 +335,8 @@ pub(crate) struct Callbacks {
+     pub(crate) moved: Option<Box<dyn FnMut()>>,
+     pub(crate) should_close: Option<Box<dyn FnMut() -> bool>>,
+     pub(crate) close: Option<Box<dyn FnOnce()>>,
+-    pub(crate) hit_test_window_control: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
++    pub(crate) hit_test_window_control:
++        Option<Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>>,
+     pub(crate) appearance_changed: Option<Box<dyn FnMut()>>,
+ }
+ 
+@@ -833,7 +834,10 @@ impl PlatformWindow for WindowsWindow {
+         self.0.state.borrow_mut().callbacks.close = Some(callback);
+     }
+ 
+-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
++    fn on_hit_test_window_control(
++        &self,
++        callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
++    ) {
+         self.0.state.borrow_mut().callbacks.hit_test_window_control = Some(callback);
+     }
+ 
+@@ -857,6 +861,33 @@ impl PlatformWindow for WindowsWindow {
+         self.0.state.borrow().renderer.gpu_specs().log_err()
+     }
+ 
++    fn with_windows_graphics(
++        &self,
++        callback: &mut dyn FnMut(&crate::windows_graphics::WindowsGraphicsContext<'_>) -> anyhow::Result<()>,
++    ) -> anyhow::Result<()> {
++        self.0.state.borrow_mut().renderer.with_windows_graphics(callback)
++    }
++
++    fn request_windows_frame_capture(&self) -> anyhow::Result<()> {
++        self.0.state.borrow_mut().renderer.request_frame_capture()
++    }
++
++    fn windows_presentation_count(&self) -> u64 {
++        self.0.state.borrow().renderer.presentation_count()
++    }
++
++    fn windows_presentation_pending(&self) -> bool {
++        self.0.state.borrow().renderer.presentation_pending()
++    }
++
++    fn take_windows_frame(&self) -> anyhow::Result<Option<crate::windows_graphics::WindowsFrame>> {
++        self.0.state.borrow_mut().renderer.take_frame()
++    }
++
++    fn rebuild_windows_graphics(&self) -> anyhow::Result<()> {
++        self.0.state.borrow_mut().renderer.rebuild_graphics()
++    }
++
+     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
+         // There is no such thing on Windows.
+     }
+diff --git a/src/scene.rs b/src/scene.rs
+index 758d06e..f3060f1 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -620,7 +620,7 @@ impl Default for TransformationMatrix {
+ #[repr(C)]
+ pub(crate) struct MonochromeSprite {
+     pub order: DrawOrder,
+-    pub pad: u32, // align to 8 bytes
++    pub alpha_mode: u32,
+     pub bounds: Bounds<ScaledPixels>,
+     pub content_mask: ContentMask<ScaledPixels>,
+     pub color: Hsla,
+@@ -660,6 +660,10 @@ pub(crate) struct PaintSurface {
+     pub content_mask: ContentMask<ScaledPixels>,
+     #[cfg(target_os = "macos")]
+     pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
++    #[cfg(target_os = "windows")]
++    pub windows_surface: crate::windows_graphics::WindowsSurface,
++    #[cfg(target_os = "windows")]
++    pub opacity: f32,
+ }
+ 
+ impl From<PaintSurface> for Primitive {
+@@ -686,6 +690,19 @@ pub struct Path<P: Clone + Debug + Default + PartialEq> {
+ }
+ 
+ impl Path<Pixels> {
++    /// Clear geometry and paint state while retaining vertex storage.
++    pub fn clear(&mut self, start: Point<Pixels>) {
++        let mut vertices = std::mem::take(&mut self.vertices);
++        vertices.clear();
++        *self = Self::new(start);
++        self.vertices = vertices;
++    }
++
++    /// Reserve storage for additional triangle vertices.
++    pub fn reserve(&mut self, additional_vertices: usize) {
++        self.vertices.reserve(additional_vertices);
++    }
++
+     /// Create a new path with the given starting point.
+     pub fn new(start: Point<Pixels>) -> Self {
+         Self {
+@@ -706,18 +723,34 @@ impl Path<Pixels> {
+ 
+     /// Scale this path by the given factor.
+     pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
++        self.scale_with_offset(factor, Point::default())
++    }
++
++    /// Translate and scale cached geometry in one pass without cloning its vertices first.
++    pub(crate) fn scale_with_offset(
++        &self,
++        factor: f32,
++        offset: Point<Pixels>,
++    ) -> Path<ScaledPixels> {
+         Path {
+             id: self.id,
+             order: self.order,
+-            bounds: self.bounds.scale(factor),
++            bounds: Bounds {
++                origin: (self.bounds.origin + offset).scale(factor),
++                size: self.bounds.size.scale(factor),
++            },
+             content_mask: self.content_mask.scale(factor),
+             vertices: self
+                 .vertices
+                 .iter()
+-                .map(|vertex| vertex.scale(factor))
++                .map(|vertex| PathVertex {
++                    xy_position: (vertex.xy_position + offset).scale(factor),
++                    st_position: vertex.st_position,
++                    content_mask: vertex.content_mask.scale(factor),
++                })
+                 .collect(),
+-            start: self.start.map(|start| start.scale(factor)),
+-            current: self.current.scale(factor),
++            start: (self.start + offset).scale(factor),
++            current: (self.current + offset).scale(factor),
+             contour_count: self.contour_count,
+             color: self.color,
+         }
+diff --git a/src/text_system.rs b/src/text_system.rs
+index 85a3133..3256cec 100644
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -759,6 +759,13 @@ impl TextRun {
+ #[repr(C)]
+ pub struct GlyphId(pub(crate) u32);
+ 
++impl GlyphId {
++    /// Whether this is the font's missing-glyph (.notdef) entry.
++    pub fn is_missing(self) -> bool {
++        self.0 == 0
++    }
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub(crate) struct RenderGlyphParams {
+     pub(crate) font_id: FontId,
+diff --git a/src/view.rs b/src/view.rs
+index 2179717..0396bad 100644
+--- a/src/view.rs
++++ b/src/view.rs
+@@ -224,12 +224,14 @@ impl Element for AnyView {
+ 
+                     let refreshing = mem::replace(&mut window.refreshing, true);
+                     let prepaint_start = window.prepaint_index();
+-                    let (mut element, accessed_entities) = cx.detect_accessed_entities(|cx| {
++                    let (mut element, mut accessed_entities) = cx.detect_accessed_entities(|cx| {
+                         let mut element = (self.render)(self, window, cx);
+                         element.layout_as_root(bounds.size.into(), window, cx);
+                         element.prepaint_at(bounds.origin, window, cx);
+                         element
+                     });
++                    // Earlier access in this frame must not erase the cached view's own dependency.
++                    accessed_entities.insert(self.entity_id());
+ 
+                     let prepaint_end = window.prepaint_index();
+                     window.refreshing = refreshing;
+diff --git a/src/window.rs b/src/window.rs
+index 6d74a0e..7d02512 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -55,6 +55,14 @@ use uuid::Uuid;
+ 
+ mod prompts;
+ 
++#[cfg(feature = "frame-timing")]
++mod frame_timing;
++#[cfg(feature = "frame-timing")]
++pub use frame_timing::{FrameTiming, FrameTimings};
++
++#[cfg(test)]
++mod window_control_tests;
++
+ use crate::util::atomic_incr_if_not_zero;
+ pub use prompts::*;
+ 
+@@ -477,6 +485,8 @@ pub(crate) struct HitTest {
+ /// A type of window control area that corresponds to the platform window.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub enum WindowControlArea {
++    /// An area that receives normal client input inside a window control area.
++    Client,
+     /// An area that allows dragging of the platform window.
+     Drag,
+     /// An area that allows closing of the platform window.
+@@ -701,6 +711,7 @@ pub(crate) struct PrepaintStateIndex {
+ pub(crate) struct PaintIndex {
+     scene_index: usize,
+     mouse_listeners_index: usize,
++    window_control_hitboxes_index: usize,
+     input_handlers_index: usize,
+     cursor_styles_index: usize,
+     accessed_element_states_index: usize,
+@@ -796,6 +807,50 @@ impl Frame {
+         hit_test
+     }
+ 
++    pub(crate) fn hit_test_window_control(
++        &self,
++        position: Point<Pixels>,
++    ) -> Option<WindowControlArea> {
++        // Most client positions miss all native controls. Avoid traversing the
++        // full frame and collecting mouse-event IDs for those queries.
++        let mut candidates = self
++            .window_control_hitboxes
++            .iter()
++            .rev()
++            .filter(|(_, hitbox)| {
++                hitbox
++                    .bounds
++                    .intersect(&hitbox.content_mask.bounds)
++                    .contains(&position)
++            });
++        let (area, candidate) = candidates.next()?;
++        let mut visible_hitboxes = self.hitboxes.as_slice();
++        for (index, hitbox) in self.hitboxes.iter().enumerate().rev() {
++            if hitbox.id == candidate.id {
++                return Some(*area);
++            }
++            if hitbox.behavior == HitboxBehavior::BlockMouse
++                && hitbox
++                    .bounds
++                    .intersect(&hitbox.content_mask.bounds)
++                    .contains(&position)
++            {
++                // Paint and prepaint order can differ. A lower-priority
++                // control may still be above this blocker; include the blocker
++                // itself, just as hit_test does.
++                visible_hitboxes = &self.hitboxes[index..];
++                break;
++            }
++        }
++        candidates
++            .find(|(_, candidate)| {
++                visible_hitboxes
++                    .iter()
++                    .any(|hitbox| hitbox.id == candidate.id)
++            })
++            .map(|(area, _)| *area)
++    }
++
+     pub(crate) fn focus_path(&self) -> SmallVec<[FocusId; 8]> {
+         self.focus
+             .map(|focus_id| self.dispatch_tree.focus_path(focus_id))
+@@ -847,6 +902,8 @@ pub struct Window {
+     pub(crate) next_tooltip_id: TooltipId,
+     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+     next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
++    #[cfg(feature = "frame-timing")]
++    frame_timings: Option<FrameTimings>,
+     pub(crate) dirty_views: FxHashSet<EntityId>,
+     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
+     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
+@@ -1045,10 +1102,25 @@ impl Window {
+                     measure("frame duration", || {
+                         handle
+                             .update(&mut cx, |_, window, cx| {
++                                #[cfg(feature = "frame-timing")]
++                                let started = window.frame_timings.as_ref().map(|_| Instant::now());
+                                 let arena_clear_needed = window.draw(cx);
++                                #[cfg(feature = "frame-timing")]
++                                let drawn = started.map(|_| Instant::now());
+                                 window.present();
++                                #[cfg(feature = "frame-timing")]
++                                let presented = started.map(|_| Instant::now());
+                                 // drop the arena elements after present to reduce latency
+                                 arena_clear_needed.clear();
++                                #[cfg(feature = "frame-timing")]
++                                if let Some(started) = started {
++                                    window.frame_timings.as_mut().unwrap().record(FrameTiming {
++                                        started,
++                                        draw: drawn.unwrap() - started,
++                                        present: presented.unwrap() - drawn.unwrap(),
++                                        cleanup: started.elapsed() - (presented.unwrap() - started),
++                                    });
++                                }
+                             })
+                             .log_err();
+                     })
+@@ -1132,15 +1204,13 @@ impl Window {
+         });
+         platform_window.on_hit_test_window_control({
+             let mut cx = cx.to_async();
+-            Box::new(move || {
++            Box::new(move |position| {
+                 handle
+                     .update(&mut cx, |_, window, _cx| {
+-                        for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
+-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
+-                                return Some(*area);
+-                            }
+-                        }
+-                        None
++                        // Native hit testing precedes the mouse-move event that
++                        // updates mouse_hit_test. Query the position supplied by
++                        // the platform message against the rendered frame.
++                        window.rendered_frame.hit_test_window_control(position)
+                     })
+                     .log_err()
+                     .unwrap_or(None)
+@@ -1227,6 +1297,8 @@ impl Window {
+             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             next_frame_callbacks,
++            #[cfg(feature = "frame-timing")]
++            frame_timings: None,
+             next_hitbox_id: HitboxId(0),
+             next_tooltip_id: TooltipId::default(),
+             tooltip_bounds: None,
+@@ -2006,6 +2078,9 @@ impl Window {
+     #[profiling::function]
+     fn present(&self) {
+         self.platform_window.draw(&self.rendered_frame.scene);
++        #[cfg(target_os = "windows")]
++        self.needs_present.set(self.platform_window.windows_presentation_pending());
++        #[cfg(not(target_os = "windows"))]
+         self.needs_present.set(false);
+         profiling::finish_frame!();
+     }
+@@ -2282,6 +2357,7 @@ impl Window {
+         PaintIndex {
+             scene_index: self.next_frame.scene.len(),
+             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
++            window_control_hitboxes_index: self.next_frame.window_control_hitboxes.len(),
+             input_handlers_index: self.next_frame.input_handlers.len(),
+             cursor_styles_index: self.next_frame.cursor_styles.len(),
+             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
+@@ -2291,6 +2367,12 @@ impl Window {
+     }
+ 
+     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
++        self.next_frame.window_control_hitboxes.extend(
++            self.rendered_frame.window_control_hitboxes[range.start.window_control_hitboxes_index
++                ..range.end.window_control_hitboxes_index]
++                .iter()
++                .cloned(),
++        );
+         self.next_frame.cursor_styles.extend(
+             self.rendered_frame.cursor_styles
+                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
+@@ -2871,6 +2953,25 @@ impl Window {
+             .insert_primitive(path.scale(scale_factor));
+     }
+ 
++    /// Paint borrowed, tessellated geometry with a logical-pixel translation.
++    ///
++    /// This keeps continuously scrolling plots from cloning or tessellating
++    /// their paths on every display frame. Mask, opacity, and DPI are taken
++    /// from the current paint scope, just as with [`Self::paint_path`].
++    pub fn paint_path_with_offset(
++        &mut self,
++        path: &Path<Pixels>,
++        offset: Point<Pixels>,
++        color: impl Into<Background>,
++    ) {
++        self.invalidator.debug_assert_paint();
++        let scale_factor = self.scale_factor();
++        let mut path = path.scale_with_offset(scale_factor, offset);
++        path.content_mask = self.content_mask().scale(scale_factor);
++        path.color = color.into().opacity(self.element_opacity());
++        self.next_frame.scene.insert_primitive(path);
++    }
++
+     /// Paint an underline into the scene for the next frame at the current z-index.
+     ///
+     /// This method should only be called as part of the paint phase of element drawing.
+@@ -2952,6 +3053,28 @@ impl Window {
+         glyph_id: GlyphId,
+         font_size: Pixels,
+         color: Hsla,
++    ) -> Result<()> {
++        self.paint_glyph_with_gpu_offset(
++            origin,
++            font_id,
++            glyph_id,
++            font_size,
++            color,
++            Point::default(),
++        )
++    }
++
++    /// Paint a monochrome glyph at a stable raster origin, then translate its
++    /// cached sprite on the GPU. The offset does not change the glyph cache key.
++    /// Content masking applies to the translated sprite; layout is unchanged.
++    pub fn paint_glyph_with_gpu_offset(
++        &mut self,
++        origin: Point<Pixels>,
++        font_id: FontId,
++        glyph_id: GlyphId,
++        font_size: Pixels,
++        color: Hsla,
++        offset: Point<Pixels>,
+     ) -> Result<()> {
+         self.invalidator.debug_assert_paint();
+ 
+@@ -2988,12 +3111,12 @@ impl Window {
+             let content_mask = self.content_mask().scale(scale_factor);
+             self.next_frame.scene.insert_primitive(MonochromeSprite {
+                 order: 0,
+-                pad: 0,
++                alpha_mode: crate::SvgAlphaMode::ContrastCorrected as u32,
+                 bounds,
+                 content_mask,
+                 color: color.opacity(element_opacity),
+                 tile,
+-                transformation: TransformationMatrix::unit(),
++                transformation: TransformationMatrix::unit().translate(offset.scale(scale_factor)),
+             });
+         }
+         Ok(())
+@@ -3069,6 +3192,25 @@ impl Window {
+         transformation: TransformationMatrix,
+         color: Hsla,
+         cx: &App,
++    ) -> Result<()> {
++        self.paint_svg_with_alpha_mode(
++            bounds,
++            path,
++            transformation,
++            color,
++            crate::SvgAlphaMode::default(),
++            cx,
++        )
++    }
++
++    pub(crate) fn paint_svg_with_alpha_mode(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        path: SharedString,
++        transformation: TransformationMatrix,
++        color: Hsla,
++        alpha_mode: crate::SvgAlphaMode,
++        cx: &App,
+     ) -> Result<()> {
+         self.invalidator.debug_assert_paint();
+ 
+@@ -3109,7 +3251,7 @@ impl Window {
+ 
+         self.next_frame.scene.insert_primitive(MonochromeSprite {
+             order: 0,
+-            pad: 0,
++            alpha_mode: alpha_mode as u32,
+             bounds: svg_bounds
+                 .map_origin(|origin| origin.round())
+                 .map_size(|size| size.ceil()),
+@@ -4378,6 +4520,64 @@ impl Window {
+         self.platform_window.gpu_specs()
+     }
+ 
++    /// Execute a D3D11 operation on the window thread, serialized with GPUI drawing.
++    #[cfg(target_os = "windows")]
++    pub fn with_windows_graphics<R>(
++        &self,
++        callback: impl FnOnce(&crate::windows_graphics::WindowsGraphicsContext<'_>) -> Result<R>,
++    ) -> Result<R> {
++        let mut callback = Some(callback);
++        let mut result = None;
++        self.platform_window
++            .with_windows_graphics(&mut |graphics| {
++                result = Some(callback.take().expect("one graphics callback")(graphics)?);
++                Ok(())
++            })?;
++        result.ok_or_else(|| anyhow!("Windows graphics callback was not invoked"))
++    }
++
++    /// Request a diagnostic copy of the next fully composed Windows frame.
++    #[cfg(target_os = "windows")]
++    pub fn request_windows_frame_capture(&self) -> Result<()> {
++        self.platform_window.request_windows_frame_capture()
++    }
++
++    /// Successful DXGI submissions, not physical scan-out or compositor completion.
++    #[cfg(target_os = "windows")]
++    pub fn windows_presentation_count(&self) -> u64 {
++        self.platform_window.windows_presentation_count()
++    }
++
++    /// Poll the bounded diagnostic readback.
++    #[cfg(target_os = "windows")]
++    pub fn take_windows_frame(&self) -> Result<Option<crate::windows_graphics::WindowsFrame>> {
++        self.platform_window.take_windows_frame()
++    }
++
++    /// Exercise actual device/resource reconstruction for graphics diagnostics.
++    #[cfg(target_os = "windows")]
++    pub fn rebuild_windows_graphics(&self) -> Result<()> {
++        self.platform_window.rebuild_windows_graphics()
++    }
++
++    /// Insert a completed premultiplied BGRA texture at the current scene z-index.
++    #[cfg(target_os = "windows")]
++    pub fn paint_windows_surface(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        surface: crate::windows_graphics::WindowsSurface,
++    ) {
++        self.invalidator.debug_assert_paint();
++        let scale_factor = self.scale_factor();
++        self.next_frame.scene.insert_primitive(crate::PaintSurface {
++            order: 0,
++            bounds: bounds.scale(scale_factor),
++            content_mask: self.content_mask().scale(scale_factor),
++            windows_surface: surface,
++            opacity: self.element_opacity,
++        });
++    }
++
+     /// Perform titlebar double-click action.
+     /// This is macOS specific.
+     pub fn titlebar_double_click(&self) {
+diff --git a/src/window/frame_timing.rs b/src/window/frame_timing.rs
+new file mode 100644
+index 0000000..eaca682
+--- /dev/null
++++ b/src/window/frame_timing.rs
+@@ -0,0 +1,80 @@
++//! Opt-in, bounded CPU timings of actual redraws, not platform callbacks or scanout.
++use super::{Duration, Instant, Window};
++
++const CAPACITY: usize = 4096;
++
++#[derive(Clone, Copy, Debug)]
++/// CPU boundaries of one actual redraw, excluding present-only platform callbacks.
++pub struct FrameTiming {
++    /// Start of the redraw on the UI thread.
++    pub started: Instant,
++    /// Layout, prepaint, paint and chart D3D11 command submission.
++    pub draw: Duration,
++    /// Platform composition submission/Present; not GPU completion or physical scanout.
++    pub present: Duration,
++    /// Destruction of the frame's transient element arena after presentation.
++    pub cleanup: Duration,
++}
++
++#[derive(Debug)]
++/// A fixed-capacity diagnostic buffer with explicit overflow accounting.
++pub struct FrameTimings {
++    /// Actual redraws, in UI-thread execution order.
++    pub samples: Vec<FrameTiming>,
++    /// Redraws observed after the buffer filled.
++    pub omitted: usize,
++}
++
++impl FrameTimings {
++    fn new() -> Self {
++        Self {
++            samples: Vec::with_capacity(CAPACITY),
++            omitted: 0,
++        }
++    }
++
++    pub(super) fn record(&mut self, sample: FrameTiming) {
++        if self.samples.len() < CAPACITY {
++            self.samples.push(sample);
++        } else {
++            self.omitted += 1;
++        }
++    }
++}
++
++impl Window {
++    /// Start observing actual redraws without requesting any new frames.
++    pub fn start_frame_timing(&mut self) {
++        self.frame_timings = Some(FrameTimings::new());
++    }
++
++    /// Stop the observer and transfer its bounded buffer out of the render path.
++    pub fn take_frame_timings(&mut self) -> Option<FrameTimings> {
++        self.frame_timings.take()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn timings_are_bounded_and_record_overflow_without_growing() {
++        let mut timings = FrameTimings::new();
++        let sample = FrameTiming {
++            started: Instant::now(),
++            draw: Duration::from_micros(4),
++            present: Duration::from_micros(5),
++            cleanup: Duration::from_micros(1),
++        };
++        let capacity = timings.samples.capacity();
++        for _ in 0..CAPACITY + 3 {
++            timings.record(sample);
++        }
++        assert_eq!(timings.samples.len(), CAPACITY);
++        assert_eq!(timings.omitted, 3);
++        assert_eq!(timings.samples.capacity(), capacity);
++        assert_eq!(timings.samples[0].draw, sample.draw);
++        assert_eq!(timings.samples[CAPACITY - 1].started, sample.started);
++    }
++}
+diff --git a/src/window/window_control_tests.rs b/src/window/window_control_tests.rs
+new file mode 100644
+index 0000000..04f8916
+--- /dev/null
++++ b/src/window/window_control_tests.rs
+@@ -0,0 +1,211 @@
++use super::*;
++use crate::{ActionRegistry, Keymap};
++use std::hint::black_box;
++
++fn frame() -> Frame {
++    Frame::new(DispatchTree::new(
++        Rc::new(RefCell::new(Keymap::default())),
++        Rc::new(ActionRegistry::default()),
++    ))
++}
++
++fn hitbox(id: u64, x: f32, y: f32, width: f32, height: f32) -> Hitbox {
++    let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
++    Hitbox {
++        id: HitboxId(id),
++        bounds,
++        content_mask: ContentMask { bounds },
++        behavior: HitboxBehavior::Normal,
++    }
++}
++
++fn control(frame: &mut Frame, area: WindowControlArea, hitbox: Hitbox) {
++    frame.hitboxes.push(hitbox.clone());
++    frame.window_control_hitboxes.push((area, hitbox));
++}
++
++fn reference(frame: &Frame, position: Point<Pixels>) -> Option<WindowControlArea> {
++    let hit_test = frame.hit_test(position);
++    frame
++        .window_control_hitboxes
++        .iter()
++        .rev()
++        .find(|(_, hitbox)| hit_test.ids.contains(&hitbox.id))
++        .map(|(area, _)| *area)
++}
++
++#[test]
++fn window_control_queries_preserve_masks_priority_and_occlusion() {
++    for behavior in [
++        HitboxBehavior::Normal,
++        HitboxBehavior::BlockMouse,
++        HitboxBehavior::BlockMouseExceptScroll,
++    ] {
++        for reverse_paint_order in [false, true] {
++            let mut frame = frame();
++            control(
++                &mut frame,
++                WindowControlArea::Drag,
++                hitbox(90, -120.0, -40.0, 360.0, 44.0),
++            );
++            control(
++                &mut frame,
++                WindowControlArea::Client,
++                hitbox(5, -100.0, -40.0, 32.0, 44.0),
++            );
++            let mut overlay = hitbox(2, -60.0, -40.0, 100.0, 44.0);
++            overlay.behavior = behavior;
++            overlay.content_mask.bounds =
++                Bounds::new(point(px(-40.0), px(-40.0)), size(px(40.0), px(44.0)));
++            frame.hitboxes.push(overlay);
++            control(
++                &mut frame,
++                WindowControlArea::Max,
++                hitbox(80, -20.0, -40.0, 32.0, 44.0),
++            );
++            if reverse_paint_order {
++                frame.window_control_hitboxes.reverse();
++            }
++            for x in (-140..=260).step_by(4) {
++                for y in (-48..=12).step_by(4) {
++                    let position = point(px(x as f32), px(y as f32));
++                    assert_eq!(
++                        frame.hit_test_window_control(position),
++                        reference(&frame, position),
++                        "position {position:?}, blocker {behavior:?}, reversed {reverse_paint_order}"
++                    );
++                }
++            }
++        }
++    }
++}
++
++#[test]
++fn window_control_queries_include_blockers_and_scroll_through_overlays() {
++    let mut frame = frame();
++    control(
++        &mut frame,
++        WindowControlArea::Drag,
++        hitbox(30, 0.0, 0.0, 300.0, 44.0),
++    );
++    let mut overlay = hitbox(1, 20.0, 0.0, 100.0, 44.0);
++    overlay.behavior = HitboxBehavior::BlockMouseExceptScroll;
++    frame.hitboxes.push(overlay.clone());
++    let position = point(px(50.0), px(22.0));
++    assert_eq!(
++        frame.hit_test_window_control(position),
++        Some(WindowControlArea::Drag)
++    );
++    frame.hitboxes.last_mut().unwrap().behavior = HitboxBehavior::BlockMouse;
++    assert_eq!(frame.hit_test_window_control(position), None);
++    overlay.behavior = HitboxBehavior::BlockMouse;
++    frame
++        .window_control_hitboxes
++        .push((WindowControlArea::Client, overlay));
++    assert_eq!(
++        frame.hit_test_window_control(position),
++        Some(WindowControlArea::Client)
++    );
++    frame.clear();
++    assert_eq!(frame.hit_test_window_control(position), None);
++}
++
++#[test]
++fn window_control_queries_preserve_replayed_non_monotonic_ids() {
++    let mut frame = frame();
++    control(
++        &mut frame,
++        WindowControlArea::Drag,
++        hitbox(500, 0.0, 0.0, 300.0, 44.0),
++    );
++    control(
++        &mut frame,
++        WindowControlArea::Client,
++        hitbox(3, 20.0, 0.0, 32.0, 44.0),
++    );
++    let position = point(px(30.0), px(22.0));
++    assert_eq!(
++        frame.hit_test_window_control(position),
++        Some(WindowControlArea::Client)
++    );
++    // Simulate cached prepaint/paint replay without regenerating hitbox IDs.
++    let mut replayed = self::frame();
++    replayed.hitboxes.extend(frame.hitboxes.iter().cloned());
++    replayed
++        .window_control_hitboxes
++        .extend(frame.window_control_hitboxes.iter().cloned());
++    frame.clear();
++    assert_eq!(
++        replayed.hit_test_window_control(position),
++        Some(WindowControlArea::Client)
++    );
++}
++
++fn benchmark_frame(body_hitboxes: usize) -> Frame {
++    let mut frame = frame();
++    control(
++        &mut frame,
++        WindowControlArea::Drag,
++        hitbox(0, 0.0, 0.0, 1300.0, 44.0),
++    );
++    control(
++        &mut frame,
++        WindowControlArea::Client,
++        hitbox(1, 900.0, 0.0, 100.0, 44.0),
++    );
++    for index in 0..body_hitboxes {
++        frame.hitboxes.push(hitbox(
++            index as u64 + 2,
++            (index % 32) as f32 * 40.0,
++            48.0 + (index / 32) as f32 * 4.0,
++            40.0,
++            100.0,
++        ));
++    }
++    frame
++}
++
++#[test]
++#[ignore = "CPU microbenchmark; run explicitly with --ignored --nocapture"]
++fn window_control_query_benchmark() {
++    const QUERIES: usize = 2048;
++    println!(
++        "window control entry bytes: {}",
++        std::mem::size_of::<(WindowControlArea, Hitbox)>()
++    );
++    for body_hitboxes in [64, 512, 4096] {
++        let frame = benchmark_frame(body_hitboxes);
++        for (name, position) in [
++            ("caption", point(px(600.0), px(22.0))),
++            ("client-control", point(px(950.0), px(22.0))),
++            ("body", point(px(600.0), px(100.0))),
++        ] {
++            assert_eq!(
++                frame.hit_test_window_control(position),
++                reference(&frame, position)
++            );
++            let mut baseline = Vec::new();
++            let mut optimized = Vec::new();
++            for _ in 0..9 {
++                let start = Instant::now();
++                for _ in 0..QUERIES {
++                    black_box(reference(black_box(&frame), black_box(position)));
++                }
++                baseline.push(start.elapsed().as_nanos() as f64 / QUERIES as f64);
++                let start = Instant::now();
++                for _ in 0..QUERIES {
++                    black_box(black_box(&frame).hit_test_window_control(black_box(position)));
++                }
++                optimized.push(start.elapsed().as_nanos() as f64 / QUERIES as f64);
++            }
++            baseline.sort_by(f64::total_cmp);
++            optimized.sort_by(f64::total_cmp);
++            println!(
++                "{body_hitboxes} body hitboxes / {name}: baseline {:.1} ns, optimized {:.1} ns, ratio {:.2}",
++                baseline[4],
++                optimized[4],
++                baseline[4] / optimized[4]
++            );
++        }
++    }
++}
+diff --git a/src/windows_graphics.rs b/src/windows_graphics.rs
+new file mode 100644
+index 0000000..0f7639c
+--- /dev/null
++++ b/src/windows_graphics.rs
+@@ -0,0 +1,109 @@
++//! Windows D3D11 access serialized with GPUI's window renderer.
++
++use anyhow::{Result, ensure};
++use std::{any::Any, marker::PhantomData, rc::Rc, thread::ThreadId};
++use windows::{
++    Win32::Graphics::{
++        Direct3D11::{
++            D3D11_BIND_SHADER_RESOURCE, ID3D11Device, ID3D11DeviceContext,
++            ID3D11ShaderResourceView, ID3D11Texture2D,
++        },
++        Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
++    },
++    core::Interface,
++};
++
++/// Borrowed device and immediate context for one graphics-thread operation.
++pub struct WindowsGraphicsContext<'a> {
++    /// Device currently backing this GPUI window.
++    pub device: &'a ID3D11Device,
++    /// Immediate context, used only within this callback.
++    pub immediate_context: &'a ID3D11DeviceContext,
++    /// Increases after successful device reconstruction.
++    pub device_epoch: u64,
++    pub(crate) _thread_bound: PhantomData<Rc<()>>,
++}
++
++/// Read-only premultiplied BGRA texture composited in GPUI scene order.
++#[derive(Clone)]
++pub struct WindowsSurface {
++    pub(crate) texture: ID3D11Texture2D,
++    pub(crate) shader_view: ID3D11ShaderResourceView,
++    pub(crate) device_epoch: u64,
++    pub(crate) thread: ThreadId,
++    _thread_bound: PhantomData<Rc<()>>,
++    keep_alive: Option<Rc<dyn Any>>,
++}
++
++impl std::fmt::Debug for WindowsSurface {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("WindowsSurface").field("device_epoch", &self.device_epoch).finish()
++    }
++}
++
++/// Diagnostic pixels copied from the actual GPUI composition before Present.
++pub struct WindowsFrame {
++    /// Device-pixel width.
++    pub width: u32,
++    /// Device-pixel height.
++    pub height: u32,
++    /// Row-packed premultiplied BGRA8 pixels.
++    pub bgra: Vec<u8>,
++}
++
++impl WindowsSurface {
++    /// Wrap a completed immutable layer made on this borrowed device.
++    pub fn new(graphics: &WindowsGraphicsContext<'_>, texture: ID3D11Texture2D) -> Result<Self> {
++        let mut description = Default::default();
++        unsafe { texture.GetDesc(&mut description) };
++        ensure!(
++            description.Format == DXGI_FORMAT_B8G8R8A8_UNORM
++                && description.SampleDesc.Count == 1
++                && description.MipLevels == 1
++                && description.ArraySize == 1
++                && description.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0
++                && description.Width > 0
++                && description.Height > 0,
++            "surface requires a nonempty single-sampled BGRA8 texture"
++        );
++        let texture_device = unsafe { texture.GetDevice()? };
++        ensure!(
++            texture_device.as_raw() == graphics.device.as_raw(),
++            "surface texture belongs to a different D3D11 device"
++        );
++        let mut shader_view = None;
++        unsafe {
++            graphics
++                .device
++                .CreateShaderResourceView(&texture, None, Some(&mut shader_view))?
++        };
++        Ok(Self {
++            texture,
++            shader_view: shader_view
++                .ok_or_else(|| anyhow::anyhow!("surface shader view was not created"))?,
++            device_epoch: graphics.device_epoch,
++            thread: std::thread::current().id(),
++            _thread_bound: PhantomData,
++            keep_alive: None,
++        })
++    }
++
++    /// Device generation in which the texture was produced.
++    pub fn device_epoch(&self) -> u64 {
++        self.device_epoch
++    }
++
++    /// Scene clones retain the external producer's resource lease.
++    pub fn retain(mut self, owner: Rc<dyn Any>) -> Self {
++        self.keep_alive = Some(owner);
++        self
++    }
++}
++
++impl PartialEq for WindowsSurface {
++    fn eq(&self, other: &Self) -> bool {
++        self.texture == other.texture && self.device_epoch == other.device_epoch
++    }
++}
++
++impl Eq for WindowsSurface {}

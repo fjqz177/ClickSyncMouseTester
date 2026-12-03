@@ -6,6 +6,7 @@ vcs_revision = "69e2130295c2649963eb639fc70b4f2ee8ea1624"
 published_vcs_dirty = true
 path_in_vcs = "crates/gpui"
 build_path = "vendor/gpui-0.2.2"
+patch_file = "vendor/gpui-0.2.2.patch"
 license = "Apache-2.0"
 license_path = "vendor/gpui-0.2.2/LICENSE-APACHE"
 rust_toolchain = "1.94.1"
