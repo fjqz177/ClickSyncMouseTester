@@ -1,0 +1,48 @@
+# AGENTS.md
+
+给编码代理的项目须知，只记录翻仓库翻不出来的信息。功能说明与用户操作见 [README.md](README.md)。
+
+## 硬约束
+
+- 仅 Windows x64（Raw Input、D3D11、命名管道）。平台代码放在 `cfg(windows)` 之后，其他平台保留空实现。
+- 工具链由 `rust-toolchain.toml` 钉死，edition 2024，let-chain 可直接用。
+- 依赖全部 `=` 精确锁版，`Cargo.lock` 入库；构建与测试带 `--locked`，新增依赖同样用 `=`，锁文件变更属于本次改动。多个 crate 共用的依赖在根 `Cargo.toml` 的 `[workspace.dependencies]` 锁版本，crate 内写 `xxx.workspace = true`，feature 仍按各 crate 需要就地追加；`edition` / `rust-version` / `version` 等同样继承 `[workspace.package]`。
+- GPUI 是本地改过的 vendored 副本：`vendor/gpui-0.2.2` 经根 `Cargo.toml` 的 `[patch.crates-io]` 生效并被 workspace `exclude`，来源与本地补丁清单记在 `vendor/GPUI-SOURCE.toml`。要改 GPUI 行为就直接改 vendor 目录，并同步该文件的 `local_patch`。
+
+## 构建与测试
+
+```pwsh
+cargo run --release -p clicksync-app --bin clicksync-app --locked  # 启动应用
+cargo test --workspace --locked                                    # 全部测试
+cargo fmt --all                                                     # 提交前；仓库当前 fmt 干净
+```
+
+- `clicksync-app/tests/capture.rs` 断言 `target/<profile>/clicksync-capture.exe` 存在（或 `CLICKSYNC_CAPTURE_EXE` 指向它）。Cargo 只构建被选中包的 bin，单独跑 `cargo test -p clicksync-app` 前先 `cargo build -p clicksync-capture --bin clicksync-capture`。
+- 图表/GPU 测试要求真实 D3D11 硬件设备（只走 `D3D_DRIVER_TYPE_HARDWARE`，没有 WARP 回退）。
+- 分配契约：采集、图表分析等热路径用 `allocation_counter::measure` 断言 `count_total == 0`，由测试强制执行；改动热路径时保持这些断言成立。常驻内存统一从 `SharedByteBudget` 预留（`BudgetReservation` 析构即释放）。
+- 部分测试会落 JSON 报告：默认写到 `artifacts/<阶段>/`（已 gitignore），设置 `CLICKSYNC_*_REPORT_DIR` 可改位置。
+
+## 架构
+
+数据流：`capture`（Raw Input → `rtrb` 环 → `CapturedRecord`）→ `app::backend`（`SessionOwner` 写入 `core::Session`）→ 只读 `Arc<SessionSnapshot>` / `SessionPrefix` → `chart::analysis`（CPU）→ `chart::gpu`（D3D11）→ GPUI。
+
+- 生产界面走进程内采集 `Backend::spawn_in_process`（Raw Input 独占本进程一条线程）。子进程 `clicksync-capture.exe` + 双命名管道（data/control，帧格式在 `core::protocol`）这条路径保留并由 `tests/capture.rs` 覆盖，产品本身不运行它。
+- 单写者：`SessionOwner`（`clicksync-session-owner` 线程）是 `Session` 的唯一写者，读者只拿不可变快照；`clicksync-control-driver` 是唯一改 generation 的线程。跨线程只传 `Arc<Snapshot>` 和消息。
+- `CapturePermit` 票据：权限一经更新旧票据即失效，排队中的旧 Start/Resume 不会被重新放行。
+- 分层：`core`（模型/协议/交换格式/预算，无 Windows 依赖）← `ipc`（管道）← `capture`；`chart` ← `app`（GPUI 界面、backend、product 页面）。
+
+## 代码约定
+
+- 错误分层：底层 crate 用 `io::Result`；`app::backend` 边界用 `Result<T, String>`；UI 层用 `gpui::Result`，`anyhow!` / `ensure!` / `bail!` 来自 `gpui::private::anyhow`——代码里用了 anyhow 而 Cargo.toml 里没有，因为它经 GPUI 转发。
+- 注释用英文，只写不变量与原因（如 "Store-before-queue-recheck must not become a store/load reorder"），不写做了什么；原子的 `Ordering` 不显然时注明理由。
+- 测试组织：小套件内联 `#[cfg(test)] mod tests`；大套件拆到同目录的 `*_tests.rs` / `tests.rs`，仅在 `#[cfg(test)]` 下挂载；集成测试在 `crates/<c>/tests/`，共享 helper 放 `support/` 或 `common/`，参考数据放 `fixtures/*.json`。
+
+## 可选功能与 `CLICKSYNC_*` 环境变量
+
+- `ui-restoration-probe`（app）：注入受控输入、PNG 帧捕获，并给 `ui::run` 加 CLI 探针 `--profile-startup-ui`、`--preview-ui`、`--profile-page-ui`、`--profile-chart-workspace`、`--profile-live-chart`、`--smoke-business-motion`，各接一个报告路径。`CLICKSYNC_PREVIEW_FILTER` 按前缀过滤预览场景，但图表类场景（`metrics`/`datasets`/`monitors`/`detail`…）只设置增量状态、依赖前序场景把页面切到工作区，单独过滤会渲染成设置页——要它们就跑完整序列。
+- `diagnostic-window`（capture）：构建 `clicksync-capture-diagnostic`，运行需 `CLICKSYNC_CAPTURE_DIAGNOSTIC_DIRECTORY`。
+- 正式 exe 设 `CLICKSYNC_CAPTURE_REPORT_DIR` 会开启运行时采集诊断；`CLICKSYNC_PRODUCT_VERSION` 在 build.rs 覆盖 exe 版本资源；`CLICKSYNC_CAPTURE_WORKLOAD` + `CLICKSYNC_CAPTURE_STANDALONE_REPORT` 触发独立测量（仅 Release）。
+
+## 仓库注意
+
+`.gitignore` 只忽略构建产物（`target/`、`artifacts/`、`.codegraph/` 等）和个人目录（`plans/`、`.vscode/`、`.codex/`、`.agents/`）；`docs/`、`scripts/`、`.github/`、本文件和所有 `*.md` 都入库。行尾由 `.gitattributes` 统一为 LF。

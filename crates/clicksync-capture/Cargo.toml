@@ -1,10 +1,10 @@
 [package]
 name = "clicksync-capture"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.94"
-license = "MIT"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [features]
 diagnostic-window = []
@@ -16,12 +16,12 @@ path = "src/diagnostic/main.rs"
 required-features = ["diagnostic-window"]
 
 [dependencies]
-clicksync-core = { path = "../clicksync-core" }
-clicksync-ipc = { path = "../clicksync-ipc" }
+clicksync-core.workspace = true
+clicksync-ipc.workspace = true
 rtrb = "=0.4.0"
-serde_json = "=1.0.151"
-serde = { version = "=1.0.229", features = ["derive"] }
-windows-sys = { version = "=0.61.2", features = [
+serde_json.workspace = true
+serde.workspace = true
+windows-sys = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Devices_Properties",
@@ -38,4 +38,4 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [dev-dependencies]
-allocation-counter = "0.8.1"
+allocation-counter.workspace = true

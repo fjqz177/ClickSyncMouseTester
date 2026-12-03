@@ -9,5 +9,25 @@ members = [
 ]
 exclude = ["vendor/gpui-0.2.2"]
 
+[workspace.package]
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+publish = false
+
+# Every registry dependency is pinned with "=". Pins shared by more than one crate live here only.
+[workspace.dependencies]
+clicksync-core = { path = "crates/clicksync-core" }
+clicksync-ipc = { path = "crates/clicksync-ipc" }
+clicksync-capture = { path = "crates/clicksync-capture" }
+clicksync-chart = { path = "crates/clicksync-chart" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+png = "=0.18.1"
+windows = "=0.61.3"
+windows-sys = { version = "=0.61.2", default-features = false }
+allocation-counter = "=0.8.1"
+
 [patch.crates-io]
 gpui = { path = "vendor/gpui-0.2.2" }

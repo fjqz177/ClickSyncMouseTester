@@ -11,19 +11,8 @@
 Thumbs.db
 desktop.ini
 
-# Local documentation and development workflow
-*.md
-!/README.md
-!/README.zh-CN.md
-*.rst
-/docs/
+# Personal notes and tool-local state. Shared docs, scripts and CI are tracked.
 /plans/
-/scripts/
-/.github/
-/.editorconfig
 /.vscode/
 /.codex/
 /.agents/
-
-# GPUI embeds this file in its crate documentation during compilation.
-!/vendor/gpui-0.2.2/README.md
