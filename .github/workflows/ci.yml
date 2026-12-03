@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the toolchain and its rustfmt/clippy components;
+      # resolving it installs exactly that.
+      - run: rustup show active-toolchain
+      - run: cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # GPU tests need a real D3D11 device and are not ignored, so only the
+      # hardware-free crates execute here. Everything else is compiled, not run.
+      - name: Test (hardware-free crates)
+        run: cargo test -p clicksync-core -p clicksync-ipc -p clicksync-capture --locked
+
+      - name: Build all test targets
+        run: cargo test --workspace --no-run --locked
+
+      - name: GPUI vendor drift
+        run: ./scripts/gpui-verify.ps1

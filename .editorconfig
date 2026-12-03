@@ -1,0 +1,21 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+
+[*.{rs,toml,md,yml,yaml,hlsl,metal,wgsl}]
+indent_style = space
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{rs,toml,hlsl,metal,wgsl}]
+indent_size = 4
+
+[*.{yml,yaml}]
+indent_size = 2
+
+# Frozen reference data; editors must not alter these bytes.
+[*.json]
+insert_final_newline = false
+trim_trailing_whitespace = false
