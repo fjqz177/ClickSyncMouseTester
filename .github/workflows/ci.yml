@@ -34,10 +34,20 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # GPU tests need a real D3D11 device and are not ignored, so only the
-      # hardware-free crates execute here. Everything else is compiled, not run.
+      # GPU tests need a real D3D11 device and are not ignored, so the CPU
+      # suites execute here and GPU-dependent targets are only compiled.
       - name: Test (hardware-free crates)
         run: cargo test -p clicksync-core -p clicksync-ipc -p clicksync-capture --locked
+
+      - name: Test (chart CPU)
+        run: cargo test -p clicksync-chart --locked
+
+      # chart_finalization creates a real D3D11 device and runs on a hardware
+      # runner; the rest of the app tests are CPU-only.
+      - name: Test (app CPU)
+        run: |
+          cargo test -p clicksync-app --lib --locked
+          cargo test -p clicksync-app --test product_flow --test performance_analysis --test chart_focus --test chart_secondary --locked
 
       - name: Build all test targets
         run: cargo test --workspace --no-run --locked

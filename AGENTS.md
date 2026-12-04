@@ -53,4 +53,4 @@ cargo fmt --all   # 提交前；仓库当前 fmt 干净
 
 `.gitignore` 只忽略构建产物（`target/`、`artifacts/`、`.codegraph/` 等）和个人目录（`plans/`、`.vscode/`、`.codex/`、`.agents/`）；`docs/`、`scripts/`、`.github/`、本文件和所有 `*.md` 都入库。行尾由 `.gitattributes` 统一为 LF。
 
-CI 在 `.github/workflows/ci.yml`（`windows-latest`）：`fmt --check`、`=` 锁版检查、`clippy -D warnings`、core/ipc/capture 三个无硬件依赖 crate 的测试、全部测试目标只编译不运行，以及 GPUI 漂移校验。chart/app 的 GPU 测试需要真实 D3D11 设备且没有 `#[ignore]`，CI 不执行它们。
+CI 在 `.github/workflows/ci.yml`（`windows-latest`）：`fmt --check`、`=` 锁版检查、`clippy -D warnings`、core/ipc/capture 三个无硬件依赖 crate 的测试、chart 的 CPU 测试、app 的 CPU 单元测试与集成测试（`--lib` 与 `product_flow`/`performance_analysis`/`chart_focus`/`chart_secondary`）、全部测试目标只编译不运行，以及 GPUI 漂移校验。chart/app 的 GPU 测试（如 `chart_finalization`）需要真实 D3D11 设备且没有 `#[ignore]`，CI 只编译不执行它们。
