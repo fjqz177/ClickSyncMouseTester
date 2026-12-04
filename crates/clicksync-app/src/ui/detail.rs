@@ -141,6 +141,7 @@ impl GpuiHost {
             self.workspace.range_error = Some(Issue::Prose(S::PAUSE_TO_OPEN_DETAIL));
             return;
         }
+        self.workspace.more_menu = false;
         self.save_detail_view();
         if self.workspace.detail.is_none()
             && METRICS[metric].0 == clicksync_chart::Metric::Trajectory
@@ -189,6 +190,7 @@ impl GpuiHost {
     }
 
     pub(super) fn show_plot_overview(&mut self) {
+        self.workspace.more_menu = false;
         if self.workspace.detail.is_none() {
             return;
         }
@@ -513,6 +515,12 @@ impl GpuiHost {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.initialize_detail_editors(window, cx);
+        let narrow = f32::from(window.viewport_size().width) < 1450.0;
+        let inspection = if narrow {
+            div().w(px(0.0)).flex_shrink_0()
+        } else {
+            self.workspace_inspection_readout(cx)
+        };
         let palette = design::Palette::for_theme(self.settings.dark);
         let range = self
             .workspace
@@ -930,6 +938,7 @@ impl GpuiHost {
         div()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -951,7 +960,7 @@ impl GpuiHost {
                     .justify_between()
                     .gap(px(20.0))
                     .child(toolbar.flex_1().min_w_0())
-                    .child(self.workspace_inspection_readout(cx)),
+                    .child(inspection),
             )
             .when_some(
                 self.workspace
@@ -1167,16 +1176,24 @@ impl GpuiHost {
         panel
     }
 
-    pub(super) fn analysis_header(&self, metric: usize, cx: &mut Context<Self>) -> gpui::Div {
-        div()
+    pub(super) fn analysis_header(
+        &self,
+        metric: usize,
+        show_inspection: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut header = div()
             .min_h(px(44.0))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(20.0))
-            .child(self.analysis_legend(metric, cx).flex_1().min_w_0())
-            .child(self.workspace_inspection_readout(cx))
+            .child(self.analysis_legend(metric, cx).flex_1().min_w_0());
+        if show_inspection {
+            header = header.child(self.workspace_inspection_readout(cx));
+        }
+        header
     }
 
     fn analysis_legend(&self, metric: usize, cx: &mut Context<Self>) -> gpui::Div {

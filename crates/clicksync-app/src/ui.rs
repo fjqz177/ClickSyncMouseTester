@@ -1364,12 +1364,14 @@ impl GpuiHost {
             || self.workspace.monitor_menu
             || self.workspace.detail_menu
             || self.workspace.data_menu
+            || self.workspace.more_menu
         {
             if key == "escape" && !event.is_held {
                 self.device_menu = false;
                 self.workspace.monitor_menu = false;
                 self.workspace.detail_menu = false;
                 self.workspace.data_menu = false;
+                self.workspace.more_menu = false;
                 cx.notify();
             }
             cx.stop_propagation();
@@ -1399,10 +1401,7 @@ impl GpuiHost {
                 "escape" => {
                     if self.keys.picking {
                         self.keys.picking = false;
-                    } else if self.workspace.chart_window
-                        && self.workspace.detail.is_some()
-                        && !self.lock.locked()
-                    {
+                    } else if self.workspace.chart_window && self.workspace.detail.is_some() {
                         self.show_plot_overview();
                     } else {
                         self.capture_command("pause");

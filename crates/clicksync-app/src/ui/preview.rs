@@ -86,7 +86,7 @@ pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
                     let result: gpui::Result<()> = async {
                         let report = Arc::new(Mutex::new(serde_json::json!({"frames": [], "boundary": "Visual fixtures, not physical measurements. No regression suite or capture."})));
                           for (variant, dark, locale) in [("light-zh", false, Locale::Zh), ("dark-zh", true, Locale::Zh), ("light-en", false, Locale::En), ("dark-en", true, Locale::En)] {
-                            for name in ["sensitivity-setup", "sensitivity-setup-wide", "sensitivity-setup-long-name", "sensitivity-setup-waiting", "sensitivity-setup-no-device", "sensitivity-setup-no-other-device", "sensitivity-setup-timeout", "sensitivity", "sensitivity-preparing", "sensitivity-collecting", "sensitivity-finishing", "sensitivity-failure", "sensitivity-expired", "sensitivity-result", "sensitivity-large-result", "sensitivity-wide", "sensitivity-long-name", "calibration", "calibration-result", "keys", "keys-idle", "keys-picking", "keys-pressed", "keys-editing", "keys-long-name", "keys-large-counts", "keys-wide", "keys-motion", "setup", "overview", "overview-hover", "metrics", "datasets", "monitors", "detail", "statistics-trajectory", "statistics-path", "statistics-xy-counts", "statistics-xy-cumulative", "statistics-xy-speed", "statistics-interval", "statistics-histogram", "detail-datasets", "count-hover", "layers", "histogram", "histogram-hover", "histogram-locked", "interval-hover", "comparison", "comparison-histogram", "minimum-detail", "wide-detail", "wide-overview", "long-name", "long-name-data", "long-name-detail", "frequency-three-overview", "frequency-three", "frequency-three-wide", "frequency-three-hover", "overview-three-wide", "maximum-overview", "capture-ready", "capture-paused", "capture-stopped", "minimum-capture-ready", "minimum-capture-paused", "minimum-capture-stopped", "disconnected-sensitivity-setup", "disconnected-sensitivity", "disconnected-polling", "disconnected-polling-reconnected", "disconnected-capture", "disconnected-capture-reconnected"] {
+                            for name in ["sensitivity-setup", "sensitivity-setup-wide", "sensitivity-setup-long-name", "sensitivity-setup-waiting", "sensitivity-setup-no-device", "sensitivity-setup-no-other-device", "sensitivity-setup-timeout", "sensitivity", "sensitivity-preparing", "sensitivity-collecting", "sensitivity-finishing", "sensitivity-failure", "sensitivity-expired", "sensitivity-result", "sensitivity-large-result", "sensitivity-wide", "sensitivity-long-name", "calibration", "calibration-result", "keys", "keys-idle", "keys-picking", "keys-pressed", "keys-editing", "keys-long-name", "keys-large-counts", "keys-wide", "keys-motion", "setup", "overview", "overview-hover", "overview-more", "metrics", "datasets", "monitors", "detail", "statistics-trajectory", "statistics-path", "statistics-xy-counts", "statistics-xy-cumulative", "statistics-xy-speed", "statistics-interval", "statistics-histogram", "detail-datasets", "count-hover", "layers", "histogram", "histogram-hover", "histogram-locked", "interval-hover", "comparison", "comparison-histogram", "minimum-detail", "wide-detail", "wide-overview", "long-name", "long-name-data", "long-name-detail", "frequency-three-overview", "frequency-three", "frequency-three-wide", "frequency-three-hover", "overview-three-wide", "maximum-overview", "capture-ready", "capture-paused", "capture-stopped", "minimum-capture-ready", "minimum-capture-paused", "minimum-capture-stopped", "disconnected-sensitivity-setup", "disconnected-sensitivity", "disconnected-polling", "disconnected-polling-reconnected", "disconnected-capture", "disconnected-capture-reconnected"] {
                                 if filter.as_ref().is_some_and(|filter| !name.starts_with(filter.as_str())) { continue; }
                                 if name == "keys-motion" && filter.as_deref() != Some("keys-motion") { continue; }
                                 if name == "keys-motion" && variant != "light-zh" { continue; }
@@ -104,6 +104,7 @@ pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
                                     host.workspace.detail_menu = false;
                                     host.workspace.data_menu = false;
                                     host.workspace.monitor_menu = false;
+                                    host.workspace.more_menu = false;
                                     match name {
                                         name if name.starts_with("sensitivity-setup") || name == "disconnected-sensitivity-setup" => {
                                             host.page = Page::Sensitivity;
@@ -298,6 +299,7 @@ pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
                                         "histogram-locked" => host.toggle_histogram_policy(0),
                                         "interval-hover" => host.open_plot_detail(5, false),
                                         "overview-hover" | "count-hover" | "histogram-hover" | "frequency-three-hover" => {},
+                                        "overview-more" => host.workspace.more_menu = true,
                                         "layers" => {
                                             host.toggle_detail_option(0, 0);
                                             host.toggle_detail_option(0, 1);
@@ -339,6 +341,8 @@ pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
                                         }
                                         "maximum-overview" => window.resize(size(px(1920.0), px(1000.0))),
                                         name if name.contains("capture-") => {
+                                            host.page = Page::Performance;
+                                            host.workspace.chart_window = true;
                                             if !name.starts_with("minimum-") {
                                                 window.resize(size(px(1600.0), px(900.0)));
                                             }

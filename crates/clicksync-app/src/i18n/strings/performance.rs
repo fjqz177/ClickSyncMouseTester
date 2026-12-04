@@ -46,10 +46,19 @@ pub(crate) const SAVED_MONITOR_SELECTION: Loc = loc(
 pub(crate) const PAUSE_S: Loc = loc("暂停 · S", "Pause · S");
 pub(crate) const RESUME_S: Loc = loc("继续 · S", "Resume · S");
 pub(crate) const OVERVIEW: Loc = loc("← 总览", "← Overview");
-pub(crate) const SETUP: Loc = loc("← 设备配置", "← Setup");
+pub(crate) const SETUP: Loc = loc("设备配置 ↗", "Setup ↗");
+pub(crate) const WORKSPACE: Loc = loc("工作区", "Workspace");
+pub(crate) const OVERVIEW_PLAIN: Loc = loc("总览", "Overview");
+pub(crate) const VIEWS: Loc = loc("视图", "Views");
+pub(crate) const START_RECORDING: Loc = loc("开始记录", "Start recording");
+pub(crate) const START_NEW_RECORDING: Loc = loc("开始新记录", "Start new recording");
+pub(crate) const RESET_RECORDING: Loc = loc("重置记录", "Reset recording");
+pub(crate) const RESET_CONFIRM: Loc = loc("确认清空当前记录？", "Clear this recording?");
+pub(crate) const PAUSE_TO_ANALYZE: Loc = loc("暂停后可查看详情", "Pause to open details");
 pub(crate) const EXPLORE_METRICS: Loc = loc("查看指标 ▾", "Explore metrics ▾");
 pub(crate) const IMPORT_EXPORT: Loc = loc("数据导入与导出 ▾", "Import & export ▾");
 pub(crate) const LIVE_CHARTS: Loc = loc("实时图表", "Live charts");
+pub(crate) const MANAGE_CHARTS: Loc = loc("管理图表", "Manage charts");
 pub(crate) const CHOOSE_UP_TO_3_SIDEBAR_CHARTS: Loc =
     loc("选择侧栏图表，最多 3 项", "Choose up to 3 sidebar charts");
 pub(crate) const LIVE: Loc = loc("实时", "Live");
@@ -90,5 +99,3 @@ pub(crate) const MODE_DUAL: Loc = loc("双鼠标对比", "Compare two mice");
 
 /// Decorative section wordmark; English by design in every locale.
 pub(crate) const SECTION_TITLE: &str = "PERFORMANCE";
-
-pub(crate) const ACTION_RESET: Loc = loc("重置", "Reset");

@@ -60,6 +60,7 @@ pub(super) struct Workspace {
     pub motion: detail::PlotMotion,
     pub detail_menu: bool,
     pub data_menu: bool,
+    pub more_menu: bool,
     pub detail_histogram: bool,
     pub histogram_specs: std::collections::HashMap<usize, clicksync_chart::HistogramSpec>,
     pub hidden_datasets: std::collections::HashSet<u32>,
@@ -195,6 +196,7 @@ impl Workspace {
         self.detail = None;
         self.detail_editor_context = None;
         self.detail_menu = false;
+        self.more_menu = false;
         self.link = None;
         self.selected_point = None;
         self.detail_viewports.clear();
@@ -798,6 +800,129 @@ impl GpuiHost {
         }
     }
 
+    fn workspace_rail(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let palette = design::Palette::for_theme(self.settings.dark);
+        let detail = self.workspace.detail;
+        let pending = self.runtime.borrow().pending_action().is_some();
+        let locked = self.lock.locked();
+        let can_open = !locked && !pending && self.workspace.analysis.is_some();
+        let metrics = self.settings.monitor_metrics.clone();
+
+        let mut pinned = div().flex().flex_col().gap(px(2.0));
+        for metric in metrics.iter().copied().take(MAX_MONITORS) {
+            if metric >= METRICS.len() {
+                continue;
+            }
+            let active = detail == Some(metric);
+            let enabled = active || can_open;
+            let (_, label) = METRICS[metric];
+            pinned = pinned.child(
+                rail_item(
+                    ("rail-metric", metric),
+                    "▥",
+                    self.t(label),
+                    palette,
+                    active,
+                    enabled,
+                )
+                .on_click(cx.listener(move |host, _, _, cx| {
+                    if enabled {
+                        host.open_plot_detail(metric, false);
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        if let Some(metric) = detail
+            && !metrics.contains(&metric)
+            && metric < METRICS.len()
+        {
+            let (_, label) = METRICS[metric];
+            pinned = pinned.child(
+                rail_item("rail-current", "▥", self.t(label), palette, true, true).on_click(
+                    cx.listener(move |host, _, _, cx| {
+                        if host.workspace.detail != Some(metric) {
+                            host.open_plot_detail(metric, false);
+                            cx.notify();
+                        }
+                    }),
+                ),
+            );
+        }
+
+        let overview = rail_item(
+            "rail-overview",
+            "▦",
+            self.t(S::OVERVIEW_PLAIN),
+            palette,
+            detail.is_none(),
+            !pending,
+        )
+        .on_click(cx.listener(|host, _, _, cx| {
+            if host.workspace.detail.is_some() && host.runtime.borrow().pending_action().is_none() {
+                host.show_plot_overview();
+                cx.notify();
+            }
+        }));
+
+        let mut rail = div()
+            .id("workspace-rail")
+            .w(px(196.0))
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .pr(px(12.0))
+            .border_r_1()
+            .border_color(rgb(palette.hairline))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(palette.muted))
+                    .child(self.t(S::VIEWS)),
+            )
+            .child(div().flex().flex_col().gap(px(2.0)).child(overview));
+
+        let count = metrics.len().min(MAX_MONITORS);
+        rail = rail.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .pb(px(2.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(10.0))
+                        .text_color(rgb(palette.muted))
+                        .child(format!(
+                            "{} · {count} / {MAX_MONITORS}",
+                            self.t(S::LIVE_CHARTS)
+                        )),
+                )
+                .child(pinned),
+        );
+
+        if locked {
+            rail = rail.child(
+                div()
+                    .px(px(8.0))
+                    .text_size(px(10.0))
+                    .line_height(px(15.0))
+                    .text_color(rgb(palette.muted))
+                    .child(self.t(S::PAUSE_TO_ANALYZE)),
+            );
+        }
+        rail
+    }
+
     fn render_workspace_content(
         &mut self,
         window: &mut Window,
@@ -818,7 +943,11 @@ impl GpuiHost {
         let gutter = (viewport_width * 0.014).clamp(16.0, 28.0);
         let width = viewport_width - gutter * 2.0;
         let bottom = viewport_width - 32.0 < 1120.0;
-        let sidebar_width = (width * 0.29).clamp(320.0, 500.0);
+        let rail_width = 196.0;
+        let workspace_gap = 12.0;
+        let main_width = (width - rail_width - workspace_gap).max(1.0);
+        let sidebar_width = (main_width * 0.31).clamp(300.0, 460.0);
+        let compact_monitor_actions = sidebar_width < 380.0;
         let detail = self.workspace.detail.is_some();
         let can_open_detail = configurable && self.workspace.analysis.is_some();
         let visible_sides: Vec<_> = self
@@ -845,115 +974,239 @@ impl GpuiHost {
                     };
                 (0..count).collect()
             });
-        let mut actions = div().flex().items_center().gap(px(8.0));
-        for (action, caption) in [("stop", shared::END), ("reset", S::ACTION_RESET)] {
-            let enabled = !pending
-                && match action {
-                    "stop" => matches!(
-                        phase,
-                        crate::backend::CapturePhase::Collecting
-                            | crate::backend::CapturePhase::Paused
-                    ),
-                    "reset" => {
-                        !locked
-                            && (phase != crate::backend::CapturePhase::Empty
-                                || self.imported.is_some()
-                                || !self.workspace.groups.is_empty())
-                    }
-                    _ => true,
-                };
+        let can_start = !self.selected.is_empty()
+            && self
+                .runtime
+                .borrow()
+                .device_catalog
+                .accepts_selection(&self.selected);
+        let primary = if pending {
+            ("pending", S::PENDING, false)
+        } else if locked || phase == crate::backend::CapturePhase::Collecting {
+            ("pause", S::PAUSE_S, true)
+        } else if phase == crate::backend::CapturePhase::Paused && self.imported.is_none() {
+            ("resume", S::RESUME_S, true)
+        } else if matches!(
+            phase,
+            crate::backend::CapturePhase::Empty
+                | crate::backend::CapturePhase::Stopped
+                | crate::backend::CapturePhase::Faulted
+        ) || (phase == crate::backend::CapturePhase::Paused && self.imported.is_some())
+        {
+            let label = if phase == crate::backend::CapturePhase::Empty {
+                S::START_RECORDING
+            } else {
+                S::START_NEW_RECORDING
+            };
+            ("start", label, can_start)
+        } else {
+            ("pending", S::PENDING, false)
+        };
+        let (primary_action, primary_label, primary_enabled) = primary;
+        let primary_button = compact_button(
+            "capture-primary",
+            self.t(primary_label),
+            palette,
+            true,
+            primary_enabled,
+        )
+        .map(|button| {
+            #[cfg(feature = "ui-restoration-probe")]
+            let button = button.relative().child(probe::control_bounds(
+                self.workspace.capture_controls[0].clone(),
+            ));
+            button
+        })
+        .on_click(cx.listener(move |host, _, _, cx| {
+            if !primary_enabled {
+                return;
+            }
+            if host.workspace.detail.is_some() && matches!(primary_action, "start" | "resume") {
+                host.show_plot_overview();
+            }
+            host.capture_command(primary_action);
+            cx.notify();
+        }));
+        let end_enabled = !pending
+            && matches!(
+                phase,
+                crate::backend::CapturePhase::Collecting | crate::backend::CapturePhase::Paused
+            );
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(primary_button);
+        if matches!(
+            phase,
+            crate::backend::CapturePhase::Collecting | crate::backend::CapturePhase::Paused
+        ) {
             actions = actions.child(
-                compact_button_with_hover(
-                    action,
-                    self.t(caption),
+                compact_button(
+                    "capture-stop",
+                    self.t(shared::END),
                     palette,
                     false,
-                    enabled,
-                    move |style| {
-                        style
-                            .bg(rgb(palette.selected))
-                            .text_color(rgb(palette.accent_hover))
-                    },
+                    end_enabled,
                 )
-                .bg(rgb(palette.selected))
-                .text_color(rgb(palette.accent))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .border_1()
+                .border_color(rgb(palette.hairline))
                 .map(|button| {
                     #[cfg(feature = "ui-restoration-probe")]
                     let button = button.relative().child(probe::control_bounds(
-                        self.workspace.capture_controls[if action == "stop" { 1 } else { 2 }]
-                            .clone(),
+                        self.workspace.capture_controls[1].clone(),
                     ));
                     button
                 })
                 .on_click(cx.listener(move |host, _, _, cx| {
-                    if enabled {
-                        host.capture_command(action);
+                    if end_enabled {
+                        host.capture_command("stop");
                         cx.notify();
                     }
                 })),
             );
         }
-        if locked || (phase == crate::backend::CapturePhase::Paused && self.imported.is_none()) {
-            let action = if locked { "pause" } else { "resume" };
-            let enabled = !pending;
-            actions = div()
+        let reset_enabled = !pending
+            && !locked
+            && (phase != crate::backend::CapturePhase::Empty
+                || self.imported.is_some()
+                || !self.workspace.groups.is_empty());
+        let more_button =
+            compact_button("workspace-more", "⋯", palette, false, !pending && !locked)
+                .w(px(34.0))
+                .on_click(cx.listener(|host, _, _, cx| {
+                    if host.runtime.borrow().pending_action().is_none() {
+                        host.workspace.more_menu = true;
+                        host.workspace.detail_menu = false;
+                        host.workspace.data_menu = false;
+                        host.workspace.monitor_menu = false;
+                        cx.notify();
+                    }
+                }));
+        let actions = if self.workspace.more_menu {
+            div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(palette.muted))
+                        .child(self.t(S::RESET_CONFIRM)),
+                )
+                .child(
                     compact_button(
-                        action,
-                        if locked {
-                            self.t(S::PAUSE_S)
-                        } else {
-                            self.t(S::RESUME_S)
-                        },
+                        "workspace-reset",
+                        self.t(S::RESET_RECORDING),
                         palette,
                         false,
-                        enabled,
+                        reset_enabled,
                     )
+                    .text_color(rgb(0xd76a75))
                     .map(|button| {
                         #[cfg(feature = "ui-restoration-probe")]
                         let button = button.relative().child(probe::control_bounds(
-                            self.workspace.capture_controls[0].clone(),
+                            self.workspace.capture_controls[2].clone(),
                         ));
                         button
                     })
                     .on_click(cx.listener(move |host, _, _, cx| {
-                        if enabled {
-                            host.capture_command(action);
+                        if reset_enabled
+                            && host.workspace.more_menu
+                            && !host.lock.locked()
+                            && host.runtime.borrow().pending_action().is_none()
+                        {
+                            host.workspace.more_menu = false;
+                            host.capture_command("reset");
                             cx.notify();
                         }
                     })),
                 )
-                .child(actions);
-        }
+                .child(
+                    compact_button(
+                        "workspace-reset-cancel",
+                        self.t(crate::i18n::strings::detail::CANCEL),
+                        palette,
+                        false,
+                        !pending,
+                    )
+                    .on_click(cx.listener(|host, _, _, cx| {
+                        host.workspace.more_menu = false;
+                        cx.notify();
+                    })),
+                )
+        } else {
+            actions.child(more_button)
+        };
         let actions = actions.window_control_area(gpui::WindowControlArea::Client);
-        let back = compact_button(
-            "chart-back",
-            if detail {
-                self.t(S::OVERVIEW)
-            } else {
-                self.t(S::SETUP)
-            },
-            palette,
-            true,
-            !locked && !pending,
-        )
-        .window_control_area(gpui::WindowControlArea::Client)
-        .on_click(cx.listener(|host, _, window, cx| {
-            if host.lock.locked() || host.runtime.borrow().pending_action().is_some() {
-                return;
-            }
-            if host.workspace.detail.is_some() {
-                host.show_plot_overview();
-                cx.notify();
-            } else {
+        let exit = compact_button("chart-exit", self.t(S::SETUP), palette, false, !pending)
+            .text_color(rgb(palette.muted))
+            .window_control_area(gpui::WindowControlArea::Client)
+            .on_click(cx.listener(|host, _, window, cx| {
+                if host.runtime.borrow().pending_action().is_some() {
+                    return;
+                }
                 host.return_to_performance_setup(window, cx);
                 window.remove_window();
-            }
-        }));
+            }));
+        let crumb = if detail {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    compact_button(
+                        "chart-back-overview",
+                        self.t(S::OVERVIEW),
+                        palette,
+                        false,
+                        !pending,
+                    )
+                    .on_click(cx.listener(|host, _, _, cx| {
+                        if host.workspace.detail.is_some()
+                            && host.runtime.borrow().pending_action().is_none()
+                        {
+                            host.show_plot_overview();
+                            cx.notify();
+                        }
+                    })),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(palette.muted))
+                        .text_size(px(12.0))
+                        .child("/"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(palette.text))
+                        .child(self.t(METRICS[self.workspace.detail.expect("detail metric")].1)),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(palette.muted))
+                        .child(self.t(S::WORKSPACE)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(palette.muted))
+                        .text_size(px(12.0))
+                        .child("/"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(palette.text))
+                        .child(self.t(S::OVERVIEW_PLAIN)),
+                )
+        };
         let mut monitor_choices = div().flex().flex_col().gap(px(2.0));
         if self.workspace.monitor_menu {
             for index in catalog() {
@@ -1003,6 +1256,7 @@ impl GpuiHost {
                         host.workspace.detail_menu = !host.workspace.detail_menu;
                         host.workspace.monitor_menu = false;
                         host.workspace.data_menu = false;
+                        host.workspace.more_menu = false;
                         cx.notify();
                     }
                 }))
@@ -1029,6 +1283,7 @@ impl GpuiHost {
                         host.workspace.data_menu = !host.workspace.data_menu;
                         host.workspace.detail_menu = false;
                         host.workspace.monitor_menu = false;
+                        host.workspace.more_menu = false;
                         cx.notify();
                     }
                 }))
@@ -1041,11 +1296,7 @@ impl GpuiHost {
                 choices.child(
                     compact_button(
                         "workspace-monitors",
-                        format!(
-                            "{} {} / 3 ▾",
-                            self.t(S::LIVE_CHARTS),
-                            self.settings.monitor_metrics.len()
-                        ),
+                        format!("{} ▾", self.t(S::MANAGE_CHARTS)),
                         palette,
                         false,
                         configurable && !detail,
@@ -1060,6 +1311,7 @@ impl GpuiHost {
                             host.workspace.monitor_menu = !host.workspace.monitor_menu;
                             host.workspace.detail_menu = false;
                             host.workspace.data_menu = false;
+                            host.workspace.more_menu = false;
                             host.device_menu = false;
                             cx.notify();
                         }
@@ -1190,22 +1442,30 @@ impl GpuiHost {
                                     .text_size(px(12.0))
                                     .text_color(rgb(palette.muted))
                                     .child(unit),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(palette.muted))
+                                    .child("›"),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .text_size(px(12.0))
-                            .text_color(rgb(palette.muted))
-                            .child(if phase == crate::backend::CapturePhase::Collecting {
-                                self.t(S::LIVE)
-                            } else if ready < target {
-                                self.t(S::UPDATING)
-                            } else {
-                                ""
-                            }),
-                    );
+                    .when(!compact_monitor_actions, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .text_size(px(12.0))
+                                .text_color(rgb(palette.muted))
+                                .child(if phase == crate::backend::CapturePhase::Collecting {
+                                    self.t(S::LIVE)
+                                } else if ready < target {
+                                    self.t(S::UPDATING)
+                                } else {
+                                    ""
+                                }),
+                        )
+                    });
                 let paired = crate::product::secondary_metric(metric, false).is_some();
                 if paired || visible_sides.len() > 1 {
                     let mut labels = div().flex().flex_wrap().gap(px(6.0));
@@ -1232,7 +1492,11 @@ impl GpuiHost {
                 let mut plot_actions = div().flex().items_center().gap(px(2.0)).child(
                     compact_button(
                         format!("monitor-fit-{metric}"),
-                        self.t(shared::GLOBAL_VIEW),
+                        self.t(if compact_monitor_actions {
+                            shared::GLOBAL_SHORT
+                        } else {
+                            shared::GLOBAL_VIEW
+                        }),
                         palette,
                         false,
                         can_fit,
@@ -1261,7 +1525,11 @@ impl GpuiHost {
                     plot_actions = plot_actions.child(
                         compact_button(
                             format!("monitor-focus-{metric}"),
-                            self.t(shared::FOCUS_VIEW),
+                            self.t(if compact_monitor_actions {
+                                shared::FOCUS_SHORT
+                            } else {
+                                shared::FOCUS_VIEW
+                            }),
                             palette,
                             false,
                             can_fit,
@@ -1291,7 +1559,7 @@ impl GpuiHost {
                 let title_row = div()
                     .flex()
                     .items_baseline()
-                    .flex_shrink_0()
+                    .min_w_0()
                     .gap(px(8.0))
                     .child(title_row)
                     .child(plot_actions);
@@ -1396,6 +1664,7 @@ impl GpuiHost {
             }
             let trace = self.workspace_chart_canvas(0, cx);
             let trajectory_host = cx.entity().downgrade();
+            let summary_height = if main_width < 780.0 { 56.0 } else { 28.0 };
             let main = div()
                 .flex_1()
                 .min_h(px(360.0))
@@ -1439,6 +1708,13 @@ impl GpuiHost {
                                         .text_size(px(18.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .child(self.t(S::TRAJECTORY))
+                                        .child(
+                                            div()
+                                                .pl(px(6.0))
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(palette.muted))
+                                                .child("›"),
+                                        )
                                         .on_click(cx.listener(move |host, _, _, cx| {
                                             if can_open_detail {
                                                 host.open_plot_detail(11, false);
@@ -1454,7 +1730,6 @@ impl GpuiHost {
                                         .child(self.t(shared::UNIT_COUNT)),
                                 ),
                         )
-                        .child(self.workspace_summary_readout())
                         .child(
                             compact_button(
                                 "fit-trajectory",
@@ -1482,6 +1757,12 @@ impl GpuiHost {
                                 }
                             })),
                         ),
+                )
+                .child(
+                    div()
+                        .h(px(summary_height))
+                        .flex_shrink_0()
+                        .child(self.workspace_summary_readout()),
                 )
                 .child(
                     div()
@@ -1586,6 +1867,7 @@ impl GpuiHost {
                 .flex()
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .gap(px(12.0))
                 .when(bottom, |row| row.flex_col())
                 .child(main)
@@ -1601,8 +1883,9 @@ impl GpuiHost {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .gap(px(4.0))
-                .child(self.analysis_header(11, cx))
+                .child(self.analysis_header(11, main_width > 1100.0, cx))
                 .child(plots)
         };
         let (opacity, animating) = self.workspace.motion.advance(std::time::Instant::now());
@@ -1727,7 +2010,9 @@ impl GpuiHost {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(8.0))
-                            .child(back)
+                            .child(exit)
+                            .child(div().w(px(1.0)).h(px(16.0)).bg(rgb(palette.hairline)))
+                            .child(crumb)
                             .child(choices),
                     )
                     .child(
@@ -1787,6 +2072,14 @@ impl GpuiHost {
                     },
                 )),
             );
+        let rail = self.workspace_rail(cx);
+        let content = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(12.0))
+            .child(rail)
+            .child(div().flex().flex_1().min_w_0().min_h_0().child(analysis));
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1857,7 +2150,7 @@ impl GpuiHost {
                         }),
                 )
             })
-            .child(analysis);
+            .child(content);
         div()
             .id("live-workspace")
             .size_full()
@@ -1972,6 +2265,54 @@ impl GpuiHost {
         self.runtime.borrow_mut().preferred_device = self.selected.first().copied();
         self.capture_command("reset");
     }
+}
+
+fn rail_item(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static str,
+    label: impl Into<gpui::SharedString>,
+    palette: design::Palette,
+    active: bool,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(34.0))
+        .flex_shrink_0()
+        .rounded(px(7.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(px(12.5))
+        .text_color(rgb(if active { palette.text } else { palette.muted }))
+        .when(active, |row| row.bg(rgb(palette.selected)))
+        .when(enabled, |row| {
+            row.focusable()
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(palette.hover)))
+                .active(move |style| style.bg(rgb(palette.selected)))
+                .focus(move |style| style.bg(rgb(palette.selected)))
+        })
+        .when(!enabled, |row| row.opacity(0.4))
+        .child(
+            div()
+                .w(px(13.0))
+                .flex_shrink_0()
+                .text_color(rgb(if active {
+                    palette.accent_hover
+                } else {
+                    palette.muted
+                }))
+                .child(glyph),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(palette.muted))
+                .child("›"),
+        )
 }
 
 pub(super) fn compact_button(

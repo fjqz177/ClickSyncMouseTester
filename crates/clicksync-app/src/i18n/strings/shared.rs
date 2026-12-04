@@ -26,6 +26,8 @@ pub(crate) const LANGUAGE_WHILE_CHINESE: &str = "简中 / EN";
 /// keeps them from being redefined per page.
 pub(crate) const GLOBAL_VIEW: Loc = loc("全局视图", "Global view");
 pub(crate) const FOCUS_VIEW: Loc = loc("主体视图", "Focus view");
+pub(crate) const GLOBAL_SHORT: Loc = loc("全局", "Global");
+pub(crate) const FOCUS_SHORT: Loc = loc("主体", "Focus");
 pub(crate) const INCOMPLETE_DATA: Loc = loc("数据不完整", "Incomplete data");
 pub(crate) const SAMPLES: Loc = loc("样本数", "Samples");
 pub(crate) const COPIED: Loc = loc("已复制", "Copied");
