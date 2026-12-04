@@ -1005,11 +1005,24 @@ impl WindowState {
         }
         let ack = self.apply_command(command)?;
         if activating && let Some(ticket) = permit {
-            // Commit only after validation, on the producer thread. A concurrent revoke
-            // leaves this old ticket disabled, even if focus is subsequently restored.
-            self.capture.shared.authorize(ticket);
+            self.commit_activation(ticket)?;
         }
         Ok(ack)
+    }
+
+    /// Commits a permission ticket only after the command has been applied.
+    /// Losing that race is a control-plane fault: the source already changed,
+    /// so pause and let the owner rebuild instead of reporting an activation
+    /// that can never produce records.
+    fn commit_activation(&mut self, ticket: u64) -> io::Result<()> {
+        if self.capture.shared.authorize(ticket) {
+            return Ok(());
+        }
+        self.capture.pause();
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "capture permission expired during input-thread activation",
+        ))
     }
 
     fn handle_input(&mut self, raw_handle: LPARAM, ticks: u64, delivery_code: usize) {
@@ -1809,6 +1822,31 @@ mod tests {
         assert_eq!(resumed.session_sequence, 2);
         assert!(consumer.pop().is_err());
         assert!(window.capture.complete());
+    }
+
+    #[test]
+    fn activation_losing_permission_before_commit_fails_closed() {
+        let (capture, _) = capture(8);
+        let (_, commands) = mpsc::sync_channel(1);
+        let mut window = WindowState {
+            capture,
+            inputs: None,
+            devices: Arc::new(Mutex::new(Vec::new())),
+            commands,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            frequency: 10_000_000,
+            discovery: devices::Discovery::default(),
+            paths_by_handle: HashMap::new(),
+        };
+        let shared = window.capture.shared.clone();
+        let ticket = shared.permit.ticket();
+        window.capture.start(1, &[1], true).unwrap();
+        assert!(window.capture.is_active());
+        shared.permit.set(false);
+        let error = window.commit_activation(ticket).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(!window.capture.is_active());
+        assert!(!window.capture.running);
     }
 
     #[test]

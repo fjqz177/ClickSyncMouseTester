@@ -468,16 +468,31 @@ impl AppRuntime {
                 self.discarded_results += 1;
             }
         }
-        if let Some(answer) = self.files.take() {
-            // Clear only this completed operation before checking its receiver.
-            let owner = self.file_receiver.take();
-            self.file_inflight = false;
-            if live && owner == Some(receiver) {
-                events.file = Some(answer);
-            } else if owner.is_some() {
-                self.discarded_results += 1;
-            } else if let Err(error) = answer {
-                events.settings_error = Some(error);
+        match self.files.take() {
+            Ok(Some(answer)) => {
+                // Clear only this completed operation before checking its receiver.
+                let owner = self.file_receiver.take();
+                self.file_inflight = false;
+                if live && owner == Some(receiver) {
+                    events.file = Some(answer);
+                } else if owner.is_some() {
+                    self.discarded_results += 1;
+                } else if let Err(error) = answer {
+                    events.settings_error = Some(error);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // A panicked worker must not leave every later file operation
+                // rejected as busy; surface the failure and replace the thread.
+                self.file_inflight = false;
+                self.file_receiver = None;
+                if live {
+                    events.file = Some(Err(error));
+                }
+                if !self.closed {
+                    self.files = FileWorker::spawn();
+                }
             }
         }
         if self.settings_dirty

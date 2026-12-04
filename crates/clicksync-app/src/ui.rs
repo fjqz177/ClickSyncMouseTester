@@ -807,10 +807,12 @@ impl GpuiHost {
         true
     }
 
-    fn capture_command(&mut self, action: &'static str) {
+    /// Returns false when no command was admitted, so callers that advance a
+    /// round can roll back instead of showing a requested-but-idle state.
+    fn capture_command(&mut self, action: &'static str) -> bool {
         if self.page == Page::Calibration && matches!(action, "start" | "resume") {
             self.begin_calibration_motion();
-            return;
+            return true;
         }
         if matches!(action, "pause" | "stop" | "reset") {
             self.runtime.borrow_mut().cancel_motion();
@@ -834,32 +836,32 @@ impl GpuiHost {
             action
         };
         if !self.runtime.borrow().accepts_receiver(self.receiver) {
-            return;
+            return false;
         }
         if self.page == Page::Performance
             && self.workspace.enabled
             && !self.workspace.chart_window
             && matches!(action, "start" | "resume" | "pause" | "stop")
         {
-            return;
+            return false;
         }
         use clicksync_core::protocol::{CaptureSource, ControlCommand};
         let runtime = self.runtime.clone();
         let services = runtime.borrow();
         let Some(backend) = &services.backend else {
-            return;
+            return false;
         };
         let pending = services.pending_action().is_some();
         // Admit the action before changing permission or cursor ownership.
         if pending && !matches!(action, "pause" | "stop") {
-            return;
+            return false;
         }
         if matches!(action, "pause" | "stop" | "reset") {
             backend.set_capture_permitted(false);
         }
         if matches!(action, "start" | "resume") && !self.was_active {
             self.control_error = Some(Issue::Prose(crate::i18n::strings::errors::WINDOW_INACTIVE));
-            return;
+            return false;
         }
         let status = backend.state();
         if pending {
@@ -869,24 +871,27 @@ impl GpuiHost {
             } else {
                 ControlCommand::Stop
             };
-            if let Err(error) = backend.enqueue(command) {
-                self.control_error = Some(Issue::Diagnostic(error));
-            }
-            return;
+            return match backend.enqueue(command) {
+                Ok(()) => true,
+                Err(error) => {
+                    self.control_error = Some(Issue::Diagnostic(error));
+                    false
+                }
+            };
         }
         let command = match action {
             "start" => {
                 if self.selected.is_empty() {
                     self.control_error = Some(Issue::Prose(crate::i18n::strings::errors::NO_MOUSE));
-                    return;
+                    return false;
                 }
                 if self.page == Page::Sensitivity && self.selected.len() != 2 {
                     self.control_error =
                         Some(Issue::Prose(crate::i18n::strings::errors::NEED_TWO_MICE));
-                    return;
+                    return false;
                 }
                 if status.phase == crate::backend::CapturePhase::Collecting {
-                    return;
+                    return false;
                 }
                 let source = CaptureSource::RawInput;
                 #[cfg(feature = "ui-restoration-probe")]
@@ -909,7 +914,7 @@ impl GpuiHost {
             "pause" => ControlCommand::Pause,
             "resume" => {
                 if status.phase != crate::backend::CapturePhase::Paused {
-                    return;
+                    return false;
                 }
                 ControlCommand::Resume
             }
@@ -917,7 +922,7 @@ impl GpuiHost {
             "reset" => ControlCommand::Reset {
                 generation: status.generation + 1,
             },
-            _ => return,
+            _ => return false,
         };
         if action == "pause" || action == "stop" || action == "reset" {
             self.lock.release();
@@ -927,7 +932,7 @@ impl GpuiHost {
             && let Err(error) = self.lock.acquire()
         {
             self.control_error = Some(Issue::Diagnostic(error));
-            return;
+            return false;
         }
         if action == "start" || action == "resume" {
             backend.set_capture_permitted(true);
@@ -936,7 +941,7 @@ impl GpuiHost {
         let enqueued = runtime
             .borrow_mut()
             .enqueue_control(self.receiver, action, command);
-        match enqueued {
+        let queued = match enqueued {
             Ok(()) => {
                 if self.page == Page::Polling {
                     self.polling_control(action);
@@ -963,6 +968,7 @@ impl GpuiHost {
                     );
                 }
                 self.control_error = None;
+                true
             }
             Err(error) => {
                 if let Some(backend) = &runtime.borrow().backend {
@@ -970,9 +976,11 @@ impl GpuiHost {
                 }
                 self.control_error = Some(Issue::Diagnostic(error));
                 self.lock.release();
+                false
             }
-        }
+        };
         self.observe_capture();
+        queued
     }
 
     fn activation_changed(&mut self, window: &Window) {
@@ -1219,13 +1227,22 @@ impl GpuiHost {
             return;
         }
         let status = self.runtime.borrow().status();
-        if let Some(status) = status
-            && status.phase != crate::backend::CapturePhase::Collecting
-        {
-            if sensitivity::can_resume_capture(&status, &self.selected) {
-                self.capture_command("resume");
-            } else {
-                self.capture_command("start");
+        self.control_error = None;
+        let Some(status) = status else {
+            self.control_error = Some(Issue::Prose(
+                crate::i18n::strings::errors::CAPTURE_NOT_STARTED,
+            ));
+            return;
+        };
+        if status.phase != crate::backend::CapturePhase::Collecting {
+            let resume = sensitivity::can_resume_capture(&status, &self.selected);
+            if !self.capture_command(if resume { "resume" } else { "start" }) {
+                if self.control_error.is_none() {
+                    self.control_error = Some(Issue::Prose(
+                        crate::i18n::strings::errors::CAPTURE_NOT_STARTED,
+                    ));
+                }
+                return;
             }
         }
         self.round += 1;

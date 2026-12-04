@@ -94,8 +94,15 @@ impl FileWorker {
             .try_send(request)
             .map_err(|e| e.to_string())
     }
-    pub fn take(&self) -> Option<Result<FileResult, String>> {
-        self.receiver.try_recv().ok()
+    /// Distinguishes "no result yet" from a worker that can no longer answer.
+    pub fn take(&self) -> Result<Option<Result<FileResult, String>>, String> {
+        match self.receiver.try_recv() {
+            Ok(result) => Ok(Some(result)),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("file worker stopped unexpectedly".to_string())
+            }
+        }
     }
     /// Finish fixed-input operations and the latest unsaved preference value.
     pub fn finish(&mut self, settings: Option<Settings>) -> Result<(), String> {
@@ -371,4 +378,16 @@ fn utc_now() -> String {
         time.wSecond,
         time.wMilliseconds
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_worker_is_reported_instead_of_looking_idle() {
+        let mut worker = FileWorker::spawn();
+        worker.finish(None).unwrap();
+        assert!(worker.take().is_err());
+    }
 }

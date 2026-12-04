@@ -32,6 +32,15 @@ fn wait<T>(mut poll: impl FnMut() -> Option<T>) -> T {
         thread::sleep(Duration::from_millis(1));
     }
 }
+fn take_file(files: &FileWorker) -> FileResult {
+    match wait(|| match files.take() {
+        Ok(result) => result,
+        Err(error) => Some(Err(error)),
+    }) {
+        Ok(result) => result,
+        Err(error) => panic!("file worker failed: {error}"),
+    }
+}
 fn session() -> Session {
     let config = SessionConfig {
         timestamp_frequency: 1_000_000,
@@ -241,10 +250,7 @@ fn product_modes_comparison_fixed_exports_queries_and_replacement() {
         })
         .unwrap();
     session.reset().unwrap();
-    assert!(matches!(
-        wait(|| files.take()).unwrap(),
-        FileResult::Saved(_)
-    ));
+    assert!(matches!(take_file(&files), FileResult::Saved(_)));
     files
         .submit(FileRequest::ImportAnalysis {
             path: directory.join("fixed.json"),
@@ -253,7 +259,7 @@ fn product_modes_comparison_fixed_exports_queries_and_replacement() {
             existing: Vec::new(),
         })
         .unwrap();
-    let imported = wait(|| files.take()).unwrap();
+    let imported = take_file(&files);
     if let FileResult::ImportedAnalysis { group, operation } = imported {
         assert_eq!(operation, 1);
         let (snapshot, cpi) = (group.snapshot, group.cpi);
@@ -286,7 +292,7 @@ fn product_modes_comparison_fixed_exports_queries_and_replacement() {
             range: 15..31,
         })
         .unwrap();
-    let FileResult::Query(summary) = wait(|| files.take()).unwrap() else {
+    let FileResult::Query(summary) = take_file(&files) else {
         panic!("wrong query result");
     };
     assert_eq!(summary.request_id, frozen.request.id);

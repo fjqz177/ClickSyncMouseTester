@@ -61,3 +61,6 @@ pub(crate) const NEED_TWO_MICE: Loc = loc(
     "灵敏度匹配需要选择两只不同鼠标",
     "Sensitivity match needs two different mice",
 );
+
+pub(crate) const CAPTURE_NOT_STARTED: Loc =
+    loc("采集未能开始，请重试", "Capture could not start; try again");
