@@ -460,6 +460,7 @@ async fn profile_live(
         checkpoint(host, "paused", report)
     })??;
     capture(handle, directory, "profile-paused", report, cx).await?;
+    check_menu_triggers(handle, host, report, cx).await?;
     let paused_sequence = handle.update(cx, |_, _, cx| {
         host.read(cx)
             .workspace
@@ -593,6 +594,21 @@ async fn profile_live(
     })??;
     check_editor_capture_guard(handle, host, cx).await?;
     scenario(report, "keyboard-editor-retains-focus-and-blocks-capture");
+    // Reset sits behind the "⋯" confirmation; open it through the production control.
+    let more = handle.update(cx, |_, _, cx| {
+        host.read(cx).workspace.more_control.get().center()
+    })?;
+    click(handle, more, cx).await?;
+    wait(
+        handle,
+        host,
+        |host| {
+            host.workspace.more_menu
+                && host.workspace.capture_controls[2].get().size.width > px(0.0)
+        },
+        cx,
+    )
+    .await?;
     let reset = handle.update(cx, |_, _, cx| {
         host.read(cx).workspace.capture_controls[2].get().center()
     })?;
@@ -602,6 +618,7 @@ async fn profile_live(
         host,
         |host| {
             host.runtime.borrow().pending_action().is_none()
+                && !host.workspace.more_menu
                 && host
                     .runtime
                     .borrow()
@@ -835,13 +852,103 @@ async fn check_editor_capture_guard(
         Ok::<_, gpui::private::anyhow::Error>(())
     })??;
     press_key(handle, 0x1B, cx).await?;
-    handle.update(cx, |_, _, cx| {
-        host.update(cx, |host, cx| {
-            host.show_plot_overview();
-            cx.notify();
-        })
+    wait(
+        handle,
+        host,
+        |host| host.runtime.borrow().pending_action().is_none() && all_visible(host),
+        cx,
+    )
+    .await?;
+    // The caption's back button returns to the overview.
+    let back = handle.update(cx, |_, _, cx| {
+        let bounds = host.read(cx).workspace.back_control.get();
+        ensure!(
+            bounds.size.width > px(0.0) && bounds.size.height > px(0.0),
+            "caption back button never painted"
+        );
+        Ok::<_, gpui::private::anyhow::Error>(bounds.center())
+    })??;
+    click(handle, back, cx).await?;
+    wait(
+        handle,
+        host,
+        |host| host.workspace.detail.is_none() && all_visible(host),
+        cx,
+    )
+    .await?;
+    Ok(())
+}
+
+fn menus_closed(host: &GpuiHost) -> bool {
+    !host.workspace.detail_menu && !host.workspace.data_menu && !host.workspace.monitor_menu
+}
+
+fn trigger_center(
+    handle: gpui::AnyWindowHandle,
+    host: &gpui::Entity<GpuiHost>,
+    index: usize,
+    cx: &mut gpui::AsyncWindowContext,
+) -> gpui::Result<gpui::Point<gpui::Pixels>> {
+    let bounds = handle.update(cx, |_, _, cx| {
+        host.read(cx).workspace.menu_triggers[index].get()
     })?;
-    wait(handle, host, all_visible, cx).await?;
+    ensure!(
+        bounds.size.width > px(0.0) && bounds.size.height > px(0.0),
+        "caption trigger {index} never painted"
+    );
+    Ok(bounds.center())
+}
+
+async fn toggle_menu(
+    handle: gpui::AnyWindowHandle,
+    host: &gpui::Entity<GpuiHost>,
+    index: usize,
+    is_open: impl Fn(&GpuiHost) -> bool,
+    cx: &mut gpui::AsyncWindowContext,
+) -> gpui::Result<()> {
+    let position = trigger_center(handle, host, index, cx)?;
+    click(handle, position, cx).await?;
+    wait(handle, host, |host| is_open(host), cx).await?;
+    // The popup must ignore the press on its own trigger; otherwise the press dismisses it and
+    // the release toggles it straight back open.
+    click(handle, position, cx).await?;
+    wait(
+        handle,
+        host,
+        |host| !is_open(host) && menus_closed(host),
+        cx,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn check_menu_triggers(
+    handle: gpui::AnyWindowHandle,
+    host: &gpui::Entity<GpuiHost>,
+    report: &Arc<Mutex<serde_json::Value>>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> gpui::Result<()> {
+    // Overview with paused analysis: every caption trigger opens its popup on one press and
+    // closes it on the next.
+    toggle_menu(handle, host, 0, |host| host.workspace.detail_menu, cx).await?;
+    toggle_menu(handle, host, 1, |host| host.workspace.data_menu, cx).await?;
+    toggle_menu(handle, host, 2, |host| host.workspace.monitor_menu, cx).await?;
+    // Pressing another trigger while a popup is open switches instead of stacking.
+    click(handle, trigger_center(handle, host, 0, cx)?, cx).await?;
+    wait(handle, host, |host| host.workspace.detail_menu, cx).await?;
+    click(handle, trigger_center(handle, host, 1, cx)?, cx).await?;
+    wait(
+        handle,
+        host,
+        |host| {
+            host.workspace.data_menu && !host.workspace.detail_menu && !host.workspace.monitor_menu
+        },
+        cx,
+    )
+    .await?;
+    click(handle, trigger_center(handle, host, 1, cx)?, cx).await?;
+    wait(handle, host, menus_closed, cx).await?;
+    scenario(report, "caption-menus-toggle-and-switch");
     Ok(())
 }
 

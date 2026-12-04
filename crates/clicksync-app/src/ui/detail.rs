@@ -1367,7 +1367,11 @@ impl GpuiHost {
         self.clear_analysis_interaction();
     }
 
-    pub(super) fn analysis_menu(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn analysis_menu(
+        &self,
+        anchor: device_picker::Anchor,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
         let mut items = div().flex().flex_col().gap(px(12.0));
         for (group, metrics, histogram) in [
@@ -1444,14 +1448,23 @@ impl GpuiHost {
             .bg(rgb(palette.panel))
             .border_1()
             .border_color(rgb(palette.hairline))
-            .on_mouse_down_out(cx.listener(|host, _, _, cx| {
-                host.workspace.detail_menu = false;
-                cx.notify();
-            }))
+            .on_mouse_down_out(
+                cx.listener(move |host, event: &gpui::MouseDownEvent, _, cx| {
+                    // The trigger and popup form one interaction; only clicks outside both dismiss.
+                    if !anchor.contains(&event.position) {
+                        host.workspace.detail_menu = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(items)
     }
 
-    pub(super) fn analysis_data_menu(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn analysis_data_menu(
+        &self,
+        anchor: device_picker::Anchor,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
         let mut items = div().flex().flex_col().gap(px(4.0));
         for (action, caption) in [
@@ -1633,10 +1646,15 @@ impl GpuiHost {
             .border_1()
             .border_color(rgb(palette.hairline))
             .occlude()
-            .on_mouse_down_out(cx.listener(|host, _, _, cx| {
-                host.workspace.data_menu = false;
-                cx.notify();
-            }))
+            .on_mouse_down_out(
+                cx.listener(move |host, event: &gpui::MouseDownEvent, _, cx| {
+                    // The trigger and popup form one interaction; only clicks outside both dismiss.
+                    if !anchor.contains(&event.position) {
+                        host.workspace.data_menu = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(items)
     }
 

@@ -7,6 +7,29 @@ use clicksync_core::devices::{DeviceChoice, EndpointKind};
 #[derive(Clone, Default)]
 pub(super) struct Anchor(Rc<std::cell::Cell<Bounds<gpui::Pixels>>>);
 
+impl Anchor {
+    /// Whether a press landed on the trigger. A popup consults this from `on_mouse_down_out` so a
+    /// press on its own trigger is left to the trigger's `on_click`; dismissing on the press would
+    /// otherwise be undone when the release toggles the menu straight back open.
+    pub(super) fn contains(&self, position: &gpui::Point<gpui::Pixels>) -> bool {
+        self.0.get().contains(position)
+    }
+}
+
+/// Invisible overlay that publishes its parent's bounds to `anchor` during prepaint.
+pub(super) fn anchor_overlay(anchor: &Anchor) -> gpui::Canvas<()> {
+    let anchor = anchor.clone();
+    canvas(move |bounds, _, _| anchor.0.set(bounds), |_, _, _, _| {})
+        .absolute()
+        .inset_0()
+        .size_full()
+}
+
+/// Wraps a dropdown trigger so its popup can tell a press on the trigger from one outside both.
+pub(super) fn dropdown_trigger(button: impl gpui::IntoElement, anchor: &Anchor) -> gpui::Div {
+    div().relative().child(button).child(anchor_overlay(anchor))
+}
+
 pub(super) fn text_trigger(
     id: impl Into<gpui::SharedString>,
     label: Option<&str>,
@@ -35,7 +58,6 @@ fn trigger_content(
     locale: Locale,
     anchor: &Anchor,
 ) -> gpui::Stateful<gpui::Div> {
-    let anchor = anchor.clone();
     let label = label.map_or_else(|| locale.of(S::SELECT_MOUSE).to_owned(), str::to_owned);
     div()
         .id(id.into())
@@ -46,12 +68,7 @@ fn trigger_content(
         .gap(px(12.0))
         .child(div().min_w_0().flex_1().truncate().child(label))
         .child(div().flex_shrink_0().text_size(px(11.0)).child("▾"))
-        .child(
-            canvas(move |bounds, _, _| anchor.0.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .inset_0()
-                .size_full(),
-        )
+        .child(anchor_overlay(anchor))
 }
 
 pub(super) fn option(
@@ -128,7 +145,7 @@ pub(super) fn popup(
         .occlude()
         .on_mouse_down_out(move |event, window, cx| {
             // The trigger and popup form one interaction; only clicks outside both dismiss.
-            if !anchor.0.get().contains(&event.position) {
+            if !anchor.contains(&event.position) {
                 dismiss(event, window, cx);
             }
         })

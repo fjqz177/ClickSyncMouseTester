@@ -36,6 +36,12 @@ pub(super) struct Workspace {
     pub capture_controls: [Rc<std::cell::Cell<Bounds<gpui::Pixels>>>; 3],
     #[cfg(feature = "ui-restoration-probe")]
     pub recovery_control: Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
+    #[cfg(feature = "ui-restoration-probe")]
+    pub menu_triggers: [Rc<std::cell::Cell<Bounds<gpui::Pixels>>>; 3],
+    #[cfg(feature = "ui-restoration-probe")]
+    pub back_control: Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
+    #[cfg(feature = "ui-restoration-probe")]
+    pub more_control: Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
     pub enabled: bool,
     pub chart_window: bool,
     pub child: Option<gpui::WindowHandle<GpuiHost>>,
@@ -1074,6 +1080,13 @@ impl GpuiHost {
         let more_button =
             compact_button("workspace-more", "⋯", palette, false, !pending && !locked)
                 .w(px(34.0))
+                .map(|button| {
+                    #[cfg(feature = "ui-restoration-probe")]
+                    let button = button
+                        .relative()
+                        .child(probe::control_bounds(self.workspace.more_control.clone()));
+                    button
+                })
                 .on_click(cx.listener(|host, _, _, cx| {
                     if host.runtime.borrow().pending_action().is_none() {
                         host.workspace.more_menu = true;
@@ -1162,6 +1175,15 @@ impl GpuiHost {
                         false,
                         !pending,
                     )
+                    .map(|button| {
+                        #[cfg(feature = "ui-restoration-probe")]
+                        let button = button
+                            .relative()
+                            .child(probe::control_bounds(self.workspace.back_control.clone()));
+                        button
+                    })
+                    // The caption is a drag area; without this the press becomes a window drag.
+                    .window_control_area(gpui::WindowControlArea::Client)
                     .on_click(cx.listener(|host, _, _, cx| {
                         if host.workspace.detail.is_some()
                             && host.runtime.borrow().pending_action().is_none()
@@ -1229,6 +1251,9 @@ impl GpuiHost {
                 );
             }
         }
+        let analysis_anchor = device_picker::Anchor::default();
+        let data_anchor = device_picker::Anchor::default();
+        let monitor_anchor = device_picker::Anchor::default();
         let choices = div()
             .relative()
             .flex()
@@ -1248,6 +1273,13 @@ impl GpuiHost {
                         .bg(rgb(palette.selected))
                         .text_color(rgb(palette.accent_hover))
                 })
+                .map(|button| {
+                    #[cfg(feature = "ui-restoration-probe")]
+                    let button = button.relative().child(probe::control_bounds(
+                        self.workspace.menu_triggers[0].clone(),
+                    ));
+                    button
+                })
                 .on_click(cx.listener(|host, _, _, cx| {
                     if host.workspace.analysis.is_some()
                         && !host.lock.locked()
@@ -1260,9 +1292,12 @@ impl GpuiHost {
                         cx.notify();
                     }
                 }))
-                .map(|button| div().relative().child(button))
+                .map(|button| device_picker::dropdown_trigger(button, &analysis_anchor))
                 .when(self.workspace.detail_menu, |row| {
-                    row.child(gpui::deferred(self.analysis_menu(cx)).with_priority(3))
+                    row.child(
+                        gpui::deferred(self.analysis_menu(analysis_anchor.clone(), cx))
+                            .with_priority(3),
+                    )
                 }),
             )
             .child(
@@ -1278,6 +1313,13 @@ impl GpuiHost {
                         .bg(rgb(palette.selected))
                         .text_color(rgb(palette.accent_hover))
                 })
+                .map(|button| {
+                    #[cfg(feature = "ui-restoration-probe")]
+                    let button = button.relative().child(probe::control_bounds(
+                        self.workspace.menu_triggers[1].clone(),
+                    ));
+                    button
+                })
                 .on_click(cx.listener(|host, _, _, cx| {
                     if !host.lock.locked() && host.runtime.borrow().pending_action().is_none() {
                         host.workspace.data_menu = !host.workspace.data_menu;
@@ -1287,12 +1329,16 @@ impl GpuiHost {
                         cx.notify();
                     }
                 }))
-                .map(|button| div().relative().child(button))
+                .map(|button| device_picker::dropdown_trigger(button, &data_anchor))
                 .when(self.workspace.data_menu, |row| {
-                    row.child(gpui::deferred(self.analysis_data_menu(cx)).with_priority(3))
+                    row.child(
+                        gpui::deferred(self.analysis_data_menu(data_anchor.clone(), cx))
+                            .with_priority(3),
+                    )
                 }),
             )
             .when(!detail, |choices| {
+                let anchor = monitor_anchor.clone();
                 choices.child(
                     compact_button(
                         "workspace-monitors",
@@ -1306,6 +1352,13 @@ impl GpuiHost {
                             .bg(rgb(palette.selected))
                             .text_color(rgb(palette.accent_hover))
                     })
+                    .map(|button| {
+                        #[cfg(feature = "ui-restoration-probe")]
+                        let button = button.relative().child(probe::control_bounds(
+                            self.workspace.menu_triggers[2].clone(),
+                        ));
+                        button
+                    })
                     .on_click(cx.listener(move |host, _, _, cx| {
                         if configurable && !detail {
                             host.workspace.monitor_menu = !host.workspace.monitor_menu;
@@ -1316,8 +1369,9 @@ impl GpuiHost {
                             cx.notify();
                         }
                     }))
-                    .map(|button| div().relative().child(button))
+                    .map(|button| device_picker::dropdown_trigger(button, &anchor))
                     .when(self.workspace.monitor_menu, |row| {
+                        let anchor = anchor.clone();
                         row.child(
                             gpui::deferred(
                                 div()
@@ -1335,10 +1389,15 @@ impl GpuiHost {
                                     .border_1()
                                     .border_color(rgb(palette.hairline))
                                     .occlude()
-                                    .on_mouse_down_out(cx.listener(|host, _, _, cx| {
-                                        host.workspace.monitor_menu = false;
-                                        cx.notify();
-                                    }))
+                                    .on_mouse_down_out(cx.listener(
+                                        move |host, event: &gpui::MouseDownEvent, _, cx| {
+                                            // The trigger and popup form one interaction; only clicks outside both dismiss.
+                                            if !anchor.contains(&event.position) {
+                                                host.workspace.monitor_menu = false;
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
                                     .child(
                                         div()
                                             .px(px(8.0))
