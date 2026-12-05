@@ -33,7 +33,7 @@ fn sealed_integrity_updates_reuse_every_sample_and_geometry_block() {
         .finish(FixedPrefix::new(DatasetId(1), &complete))
         .unwrap();
     let before = PreparedScene::from_engine(&engine, PlotKind::Lines).unwrap();
-    let geometry = engine.geometry().blocks().to_vec();
+    let geometry = engine.geometry().sealed_blocks().to_vec();
     session.set_capture_evidence(CaptureEvidence {
         integrity: CaptureIntegrity::Incomplete,
         overflow: 1,
@@ -61,7 +61,7 @@ fn sealed_integrity_updates_reuse_every_sample_and_geometry_block() {
     assert!(
         geometry
             .iter()
-            .zip(engine.geometry().blocks())
+            .zip(engine.geometry().sealed_blocks())
             .all(|(a, b)| Arc::ptr_eq(a, b))
     );
     let after =

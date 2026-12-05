@@ -21,7 +21,6 @@ fn cross_chunk_connectors_are_unique_breaks_are_real_and_zero_length_is_preserve
     let pairs: Vec<_> = engine
         .geometry()
         .blocks()
-        .iter()
         .flat_map(|b| b.segments())
         .collect();
     assert_eq!(pairs.len(), snapshot.event_count() - 2);
@@ -31,13 +30,7 @@ fn cross_chunk_connectors_are_unique_breaks_are_real_and_zero_length_is_preserve
             .all(|(a, b)| a.source_index + 1 == b.source_index && a.segment_id == b.segment_id)
     );
     assert!(pairs.iter().any(|(a, b)| a.point == b.point));
-    assert!(
-        engine
-            .geometry()
-            .blocks()
-            .iter()
-            .any(|b| b.connector.is_some())
-    );
+    assert!(engine.geometry().blocks().any(|b| b.connector.is_some()));
 }
 
 #[test]
@@ -240,8 +233,8 @@ fn exact_velocity_is_published_live_and_sealed_segments_share_every_arc() {
     engine
         .advance(FixedPrefix::new(DatasetId(1), before))
         .unwrap();
-    assert!(!engine.geometry().blocks().is_empty());
-    let sealed = engine.geometry().blocks().to_vec();
+    assert_ne!(engine.geometry().blocks().len(), 0);
+    let sealed = engine.geometry().sealed_blocks().to_vec();
     let after = snapshots.iter().find(|s| s.event_count() == 21).unwrap();
     engine
         .advance(FixedPrefix::new(DatasetId(1), after))
@@ -252,7 +245,7 @@ fn exact_velocity_is_published_live_and_sealed_segments_share_every_arc() {
     engine
         .advance(FixedPrefix::new(DatasetId(1), last))
         .unwrap();
-    for (old, current) in sealed.iter().zip(engine.geometry().blocks()) {
+    for (old, current) in sealed.iter().zip(engine.geometry().sealed_blocks()) {
         assert!(std::sync::Arc::ptr_eq(old, current));
     }
     let final_delta = engine.finish(FixedPrefix::new(DatasetId(1), last)).unwrap();
@@ -296,7 +289,7 @@ fn prefix_identity_finish_and_empty_session_are_checked() {
         .finish(FixedPrefix::new(DatasetId(5), &snapshots[0]))
         .unwrap();
     assert_eq!(empty.state().processed_end, 0);
-    assert!(empty.geometry().blocks().is_empty());
+    assert_eq!(empty.geometry().blocks().len(), 0);
 }
 
 #[test]

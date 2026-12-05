@@ -266,6 +266,7 @@ impl ChartEngine {
         self.state.data_version = Some(prefix.version());
         self.state.finished = finish;
         if finish {
+            self.geometry.seal();
             self.state.revisable_from = prefix.len();
             self.velocity_cache = None;
         } else if self.parameters.metric.window() {
@@ -456,16 +457,13 @@ impl ChartEngine {
                 reason: RebuildReason::AutomaticHistogramLayout,
             });
         }
-        let blocks = self.geometry.replace_from(
+        let write = self.geometry.replace_from(
             from,
             self.output[index..].iter().copied(),
             self.state.content_version,
         );
-        work.geometry_samples_written += self.geometry.blocks()[blocks.clone()]
-            .iter()
-            .map(|b| b.samples.len())
-            .sum::<usize>();
-        blocks
+        work.geometry_samples_written += write.samples;
+        write.blocks
     }
 }
 

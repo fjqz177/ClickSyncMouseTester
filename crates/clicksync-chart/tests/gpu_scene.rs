@@ -45,7 +45,6 @@ fn instance_layout_and_cpu_geometry_preserve_all_primitives_and_breaks() {
         engine
             .geometry()
             .blocks()
-            .iter()
             .map(|b| b.segments().count())
             .sum::<usize>()
     );
@@ -56,7 +55,7 @@ fn instance_layout_and_cpu_geometry_preserve_all_primitives_and_breaks() {
             .flat_map(|b| b.instances.iter())
             .any(|i| i.a == i.b)
     );
-    for (cpu, gpu) in engine.geometry().blocks().iter().zip(&lines.blocks) {
+    for (cpu, gpu) in engine.geometry().blocks().zip(&lines.blocks) {
         assert_eq!(cpu.origin, gpu.origin);
         assert_eq!(gpu.key.dataset, 7);
         assert_eq!(gpu.content_version, cpu.content_version);

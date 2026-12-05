@@ -603,7 +603,7 @@ fn hit_tree_matches_brute_force_for_precision_duplicates_trajectory_and_anisotro
         relative_points: (0..96).map(|i| [i as f64, 0.0]).collect(),
         bounds: [0.0, 95.0, 0.0, 0.0],
     });
-    let tree = clicksync_chart::query::hit::HitIndex::prepare(&[block], None);
+    let tree = clicksync_chart::query::hit::HitIndex::prepare_shared(&[block], None);
     assert_eq!(
         tree.nearest(origin, [17.0, 0.0], [1.0, 1.0])
             .unwrap()

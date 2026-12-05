@@ -432,27 +432,50 @@ fn reserve_scene(
     let mut previous = std::mem::take(&mut cache.scene_leases);
     let mut current = std::collections::HashMap::new();
     let mut leases = Vec::new();
+    let trend_unit = std::mem::size_of::<clicksync_chart::gpu::Instance>() * 4 + 256;
     let engines = cache
         .datasets
         .iter()
-        .map(|(_, engine, _, _)| (engine, unit))
+        .map(|(key, engine, _, _)| {
+            (
+                EngineSlot {
+                    kind: 0,
+                    device: *key,
+                },
+                engine,
+                unit,
+            )
+        })
+        .chain(cache.secondary.iter().map(|(key, cached)| {
+            (
+                EngineSlot {
+                    kind: 1,
+                    device: *key,
+                },
+                &cached.engine,
+                unit,
+            )
+        }))
         .chain(
             cache
-                .secondary
+                .trends
                 .iter()
-                .map(|(_, cached)| (&cached.engine, unit)),
-        )
-        .chain(cache.trends.iter().map(|(_, cached)| {
-            (
-                &cached.engine,
-                std::mem::size_of::<clicksync_chart::gpu::Instance>() * 4 + 256,
-            )
-        }));
-    for (engine, unit) in engines {
+                .enumerate()
+                .map(|(side, ((key, _), cached))| {
+                    (
+                        EngineSlot {
+                            kind: 2 + side as u8,
+                            device: *key,
+                        },
+                        &cached.engine,
+                        trend_unit,
+                    )
+                }),
+        );
+    for (slot, engine, unit) in engines {
         for geometry in engine.geometry().blocks() {
-            let pointer = Arc::as_ptr(geometry) as usize;
-            let entry = if let Some(entry) = previous.remove(&pointer) {
-                debug_assert!(Arc::ptr_eq(&entry.geometry, geometry));
+            let key = (slot, geometry.id, geometry.content_version);
+            let entry = if let Some(entry) = previous.remove(&key) {
                 entry
             } else {
                 let bytes = geometry
@@ -462,7 +485,6 @@ fn reserve_scene(
                     .checked_mul(unit)
                     .ok_or("scene capacity overflow")?;
                 SceneBlockLease {
-                    geometry: geometry.clone(),
                     lease: Arc::new(
                         budget
                             .try_reserve(bytes)
@@ -471,7 +493,7 @@ fn reserve_scene(
                 }
             };
             leases.push(entry.lease.clone());
-            current.insert(pointer, entry);
+            current.insert(key, entry);
         }
     }
     // Comparison time indices belong to each result; shared gap indices own their leases.

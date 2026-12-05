@@ -15,13 +15,17 @@ struct Node {
 
 struct BlockIndex {
     geometry: Arc<GeometryBlock>,
+    /// Address of the geometry that produced this index; identities pointers.
+    source: usize,
+    content_version: u64,
     order: Vec<usize>,
     nodes: Vec<Node>,
     ordered_x: bool,
 }
 
 impl BlockIndex {
-    fn new(geometry: Arc<GeometryBlock>) -> Self {
+    fn new(geometry: Arc<GeometryBlock>, source: usize) -> Self {
+        let content_version = geometry.content_version;
         let nodes = geometry
             .samples
             .len()
@@ -32,6 +36,8 @@ impl BlockIndex {
         let mut index = Self {
             order: (0..geometry.samples.len()).collect(),
             geometry,
+            source,
+            content_version,
             nodes: Vec::with_capacity(nodes),
             ordered_x: false,
         };
@@ -166,7 +172,8 @@ pub struct HitIndex {
 }
 
 impl HitIndex {
-    /// Index payload only; referenced geometry blocks are shared with the scene.
+    /// Index payload only. `prepare_shared` callers share geometry with the
+    /// scene; `prepare` callers own a copy for blocks whose index was rebuilt.
     pub fn cached_index_bytes(&self) -> usize {
         self.blocks.capacity() * std::mem::size_of::<Arc<BlockIndex>>()
             + self
@@ -180,25 +187,54 @@ impl HitIndex {
                 .sum::<usize>()
     }
 
-    pub fn prepare(blocks: &[Arc<GeometryBlock>], previous: Option<&Self>) -> Self {
-        // Geometry ids are local to each metric. Pointer identity also survives
-        // insertion of new primary blocks before the secondary metric's blocks.
-        let previous: HashMap<_, _> = previous
-            .into_iter()
-            .flat_map(|p| p.blocks.iter())
-            .map(|block| (Arc::as_ptr(&block.geometry), block))
-            .collect();
+    /// Borrowed geometry is copied only for blocks whose index cannot be reused.
+    pub fn prepare<'a>(
+        blocks: impl IntoIterator<Item = &'a GeometryBlock>,
+        previous: Option<&Self>,
+    ) -> Self {
+        let previous = Self::previous_index(previous);
         Self {
             blocks: blocks
-                .iter()
-                .map(|block| {
-                    previous
-                        .get(&Arc::as_ptr(block))
-                        .map(|old| Arc::clone(old))
-                        .unwrap_or_else(|| Arc::new(BlockIndex::new(block.clone())))
+                .into_iter()
+                .map(|geometry| {
+                    let key = (
+                        geometry as *const GeometryBlock as usize,
+                        geometry.content_version,
+                    );
+                    previous.get(&key).map_or_else(
+                        || Arc::new(BlockIndex::new(Arc::new(geometry.clone()), key.0)),
+                        |old| Arc::clone(old),
+                    )
                 })
                 .collect(),
         }
+    }
+
+    /// Shares the supplied `Arc`s instead of copying geometry.
+    pub fn prepare_shared(blocks: &[Arc<GeometryBlock>], previous: Option<&Self>) -> Self {
+        let previous = Self::previous_index(previous);
+        Self {
+            blocks: blocks
+                .iter()
+                .map(|geometry| {
+                    let key = (Arc::as_ptr(geometry) as usize, geometry.content_version);
+                    previous.get(&key).map_or_else(
+                        || Arc::new(BlockIndex::new(Arc::clone(geometry), key.0)),
+                        |old| Arc::clone(old),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// Geometry ids are local to each metric; the content version makes pointer
+    /// reuse safe when a rebuilt block lands on a freed address.
+    fn previous_index(previous: Option<&Self>) -> HashMap<(usize, u64), &Arc<BlockIndex>> {
+        previous
+            .into_iter()
+            .flat_map(|p| p.blocks.iter())
+            .map(|block| ((block.source, block.content_version), block))
+            .collect()
     }
 
     /// The target is an offset from `origin` in original data units. Integer
@@ -270,6 +306,8 @@ mod tests {
             );
             let mut spatial = BlockIndex {
                 geometry: block.geometry.clone(),
+                source: block.source,
+                content_version: block.content_version,
                 order: (0..block.geometry.samples.len()).collect(),
                 nodes: Vec::new(),
                 ordered_x: false,

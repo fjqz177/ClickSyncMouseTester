@@ -769,7 +769,7 @@ struct EngineCache {
     analysis_scenes: std::collections::HashMap<u32, AnalysisCache>,
     statistics: std::collections::HashMap<u32, CachedStatistics>,
     gaps: std::collections::HashMap<u32, CachedGaps>,
-    scene_leases: std::collections::HashMap<usize, SceneBlockLease>,
+    scene_leases: std::collections::HashMap<(EngineSlot, usize, u64), SceneBlockLease>,
     leased_analysis: Option<Option<crate::product::performance_analysis::PlotAnalysis>>,
     managed: Vec<Arc<clicksync_core::BudgetReservation>>,
     managed_bytes: usize,
@@ -788,8 +788,14 @@ struct CachedGaps {
 }
 
 struct SceneBlockLease {
-    geometry: Arc<clicksync_chart::GeometryBlock>,
     lease: Arc<clicksync_core::BudgetReservation>,
+}
+
+/// Stable engine identity for lease reuse; block ids are only local to one engine.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct EngineSlot {
+    kind: u8,
+    device: u32,
 }
 
 struct SecondaryCache {
@@ -930,7 +936,7 @@ impl EngineCache {
             let mut scene =
                 PreparedScene::from_engine_reusing(engine, request.kind, previous.as_deref())
                     .map_err(|e| e.to_string())?;
-            let mut geometry = engine.geometry().blocks().to_vec();
+            let mut geometry = engine.geometry().owned_blocks();
             if let Some(metric) = request.secondary_metric {
                 if !self.secondary.iter().any(|(id, _)| id == key) {
                     let mut parameters = request.parameters_for(*key);
@@ -965,7 +971,7 @@ impl EngineCache {
                 }
                 .map_err(|e| e.to_string())?;
                 add_work(&mut work, &delta.work);
-                geometry.extend(secondary.geometry().blocks().iter().cloned());
+                geometry.extend(secondary.geometry().owned_blocks());
                 scene.blocks.extend(cached.scene(request.kind, 1 << 16)?);
             }
             let statistics = if request.analysis.is_some() && frozen {
@@ -1010,7 +1016,7 @@ impl EngineCache {
             };
             let scene = Arc::new(scene);
             *previous = Some(scene.clone());
-            let hit_index = Arc::new(clicksync_chart::query::hit::HitIndex::prepare(
+            let hit_index = Arc::new(clicksync_chart::query::hit::HitIndex::prepare_shared(
                 &geometry,
                 previous_hit.as_deref(),
             ));
@@ -1079,10 +1085,11 @@ impl EngineCache {
                     dataset.geometry = geometry;
                     dataset.scene = Arc::new(scene);
                     dataset.histogram = histogram;
-                    dataset.hit_index = Arc::new(clicksync_chart::query::hit::HitIndex::prepare(
-                        &dataset.geometry,
-                        cache.hit.as_deref().or(Some(dataset.hit_index.as_ref())),
-                    ));
+                    dataset.hit_index =
+                        Arc::new(clicksync_chart::query::hit::HitIndex::prepare_shared(
+                            &dataset.geometry,
+                            cache.hit.as_deref().or(Some(dataset.hit_index.as_ref())),
+                        ));
                     cache.hit = Some(dataset.hit_index.clone());
                 }
                 if frozen

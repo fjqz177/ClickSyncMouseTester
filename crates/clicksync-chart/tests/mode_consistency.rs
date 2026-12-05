@@ -134,11 +134,11 @@ fn stable_geometry_is_shared_and_incremental_work_is_not_session_sized() {
     engine
         .advance(FixedPrefix::new(DatasetId(1), &snapshots[1000]))
         .unwrap();
-    let stable = Arc::clone(&engine.geometry().blocks()[0]);
+    let stable = Arc::clone(&engine.geometry().sealed_blocks()[0]);
     let delta = engine
         .advance(FixedPrefix::new(DatasetId(1), &snapshots[1001]))
         .unwrap();
-    assert!(Arc::ptr_eq(&stable, &engine.geometry().blocks()[0]));
+    assert!(Arc::ptr_eq(&stable, &engine.geometry().sealed_blocks()[0]));
     assert_eq!(delta.work.new_record_reads, 1);
     assert!(delta.work.derived_evaluations <= 16, "{:?}", delta.work);
     assert!(delta.changed_blocks.start > 0);
