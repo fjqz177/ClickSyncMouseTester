@@ -140,14 +140,15 @@ impl Histogram {
 
 /// Layout and interpolation are ported from the legacy histogram policy.
 pub fn resolve_layout(samples: &[f64], integer_counts: bool) -> Option<HistogramLayout> {
-    let mut sorted: Vec<_> = samples.iter().copied().filter(|v| v.is_finite()).collect();
-    if sorted.is_empty() {
+    let mut values: Vec<_> = samples.iter().copied().filter(|v| v.is_finite()).collect();
+    if values.is_empty() {
         return None;
     }
-    sorted.sort_by(f64::total_cmp);
+    let minimum = values.iter().copied().min_by(f64::total_cmp)?;
+    let maximum = values.iter().copied().max_by(f64::total_cmp)?;
     if integer_counts {
-        let minimum = sorted[0].round() as i32;
-        let maximum = sorted[sorted.len() - 1].round() as i32;
+        let minimum = minimum.round() as i32;
+        let maximum = maximum.round() as i32;
         if minimum == i32::MAX || maximum == i32::MIN {
             return None;
         }
@@ -169,24 +170,25 @@ pub fn resolve_layout(samples: &[f64], integer_counts: bool) -> Option<Histogram
             bins,
         });
     }
-    let mut minimum = sorted[0];
-    let mut maximum = sorted[sorted.len() - 1];
+    let mut minimum = minimum;
+    let mut maximum = maximum;
     if minimum == maximum {
         let padding = 1.0_f64.max(minimum.abs() * 0.1);
         minimum -= padding;
         maximum += padding;
     }
-    let iqr = (percentile(&sorted, 0.75) - percentile(&sorted, 0.25)).max(0.0);
+    let iqr =
+        (selected_percentile(&mut values, 0.75) - selected_percentile(&mut values, 0.25)).max(0.0);
     let range = maximum - minimum;
-    let width = if iqr > 0.0 && sorted.len() > 1 {
-        2.0 * iqr / (sorted.len() as f64).powf(1.0 / 3.0)
+    let width = if iqr > 0.0 && values.len() > 1 {
+        2.0 * iqr / (values.len() as f64).powf(1.0 / 3.0)
     } else {
         0.0
     };
     let bins = (if width > 0.0 {
         (range / width).ceil()
     } else {
-        (sorted.len() as f64).sqrt().ceil()
+        (values.len() as f64).sqrt().ceil()
     })
     .clamp(8.0, 96.0) as usize;
     Some(HistogramLayout {
@@ -198,13 +200,17 @@ pub fn resolve_layout(samples: &[f64], integer_counts: bool) -> Option<Histogram
     .filter(|l| l.is_valid())
 }
 
-fn percentile(sorted: &[f64], fraction: f64) -> f64 {
-    let position = fraction.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+fn selected_percentile(values: &mut [f64], fraction: f64) -> f64 {
+    let position = fraction.clamp(0.0, 1.0) * (values.len() - 1) as f64;
     let lower = position.floor() as usize;
     let upper = position.ceil() as usize;
     if lower == upper {
-        sorted[lower]
-    } else {
-        sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower as f64)
+        values.select_nth_unstable_by(lower, f64::total_cmp);
+        return values[lower];
     }
+    values.select_nth_unstable_by(lower, f64::total_cmp);
+    let lower_value = values[lower];
+    values.select_nth_unstable_by(upper, f64::total_cmp);
+    let upper_value = values[upper];
+    lower_value + (upper_value - lower_value) * (position - lower as f64)
 }
