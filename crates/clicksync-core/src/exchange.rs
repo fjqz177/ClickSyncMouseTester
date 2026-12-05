@@ -114,6 +114,24 @@ pub struct ExchangeSessionDocument {
         skip_serializing_if = "Option::is_none"
     )]
     pub capture_evidence: Option<CaptureEvidence>,
+    #[serde(
+        rename = "RawOriginTicks",
+        alias = "rawOriginTicks",
+        alias = "raw_origin_ticks",
+        alias = "o",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub raw_origin_ticks: Option<u64>,
+    #[serde(
+        rename = "StartedAtOrigin",
+        alias = "startedAtOrigin",
+        alias = "started_at_origin",
+        alias = "u",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub started_at_origin: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -248,13 +266,30 @@ impl ExchangeDocument {
             path_summary: self.mouse.path_summary.clone().unwrap_or_default(),
         };
         let mut session = Session::new(config, budget, metadata)?;
+        let raw_origin = self
+            .session
+            .raw_origin_ticks
+            .map(|origin| {
+                convert_ticks(
+                    origin,
+                    source_frequency,
+                    session.config().timestamp_frequency,
+                )
+            })
+            .transpose()?;
+        let started_at_origin = self.session.started_at_origin.unwrap_or(false);
         for (index, segment) in self.segments.iter().enumerate() {
             let started_at = convert_ticks(
                 segment.started_at_raw_capture_ticks,
                 source_frequency,
                 session.config().timestamp_frequency,
             )?;
-            session.begin_collecting(started_at, index == 0, false)?;
+            session.begin_collecting(started_at, index == 0, started_at_origin)?;
+            if index == 0
+                && let Some(origin) = raw_origin
+            {
+                session.set_raw_origin_ticks(origin);
+            }
             let mut current_raw_ticks = started_at;
             let mut current_capture_sequence = segment.base_capture_sequence;
             let mut current_timing_sequence = 0;

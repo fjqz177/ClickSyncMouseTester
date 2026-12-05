@@ -1,10 +1,13 @@
 //! Two-pass seekable import: scan anchors without retaining rows, then append each bounded row.
 use super::*;
 use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
 pub const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
+/// Exports are capped by the same bound the importer enforces, so a file we
+/// write can always be read back.
+pub const MAX_EXPORT_BYTES: u64 = MAX_IMPORT_BYTES;
 pub struct ImportedSession {
     pub snapshot: SessionSnapshot,
     pub effective_cpi: Option<f64>,
@@ -66,13 +69,30 @@ pub fn import_reader(
         path_summary: scan.mouse.path_summary.unwrap_or_default(),
     };
     let mut session = Session::new(config, budget, metadata)?;
+    let raw_origin = scan
+        .session
+        .raw_origin_ticks
+        .map(|origin| {
+            convert_ticks(
+                origin,
+                scan.session.host_timestamp_frequency,
+                session.config().timestamp_frequency,
+            )
+        })
+        .transpose()?;
+    let started_at_origin = scan.session.started_at_origin.unwrap_or(false);
     for (index, anchor) in scan.segments.iter().enumerate() {
         let ticks = convert_ticks(
             anchor.ticks,
             scan.session.host_timestamp_frequency,
             session.config().timestamp_frequency,
         )?;
-        session.begin_collecting(ticks, index == 0, false)?;
+        session.begin_collecting(ticks, index == 0, started_at_origin)?;
+        if index == 0
+            && let Some(origin) = raw_origin
+        {
+            session.set_raw_origin_ticks(origin);
+        }
         reader
             .seek(SeekFrom::Start(anchor.offset))
             .map_err(serde_json::Error::io)?;
@@ -250,11 +270,28 @@ impl RowState<'_> {
     }
 }
 pub fn export_writer(
-    mut writer: impl Write,
+    writer: impl Write,
     snapshot: &SessionSnapshot,
     effective_cpi: Option<f64>,
     exported_at_utc: &str,
 ) -> Result<(), ExchangeError> {
+    export_writer_bounded(
+        writer,
+        snapshot,
+        effective_cpi,
+        exported_at_utc,
+        MAX_EXPORT_BYTES,
+    )
+}
+
+fn export_writer_bounded(
+    writer: impl Write,
+    snapshot: &SessionSnapshot,
+    effective_cpi: Option<f64>,
+    exported_at_utc: &str,
+    limit: u64,
+) -> Result<(), ExchangeError> {
+    let mut writer = BoundedWriter::new(writer, limit);
     if snapshot.event_count() == 0 {
         return Err(ExchangeError::Invalid("no session data to export"));
     }
@@ -269,6 +306,13 @@ pub fn export_writer(
     let mut session = serde_json::json!({"c":effective_cpi,"f":snapshot.timestamp_frequency()});
     if evidence != CaptureEvidence::default() {
         session["e"] = serde_json::to_value(evidence)?;
+    }
+    if snapshot.origin_anchored() {
+        if let Some(origin) = snapshot.raw_origin_ticks() {
+            checked_long(origin)?;
+            session["o"] = origin.into();
+        }
+        session["u"] = true.into();
     }
     checked_long(snapshot.timestamp_frequency())?;
     write!(writer, "{{\"v\":8,\"t\":").map_err(serde_json::Error::io)?;
@@ -337,7 +381,97 @@ pub fn export_writer(
     write!(writer, "]}}").map_err(serde_json::Error::io)?;
     Ok(())
 }
+
+struct BoundedWriter<W> {
+    inner: W,
+    written: u64,
+    limit: u64,
+}
+
+impl<W> BoundedWriter<W> {
+    fn new(inner: W, limit: u64) -> Self {
+        Self {
+            inner,
+            written: 0,
+            limit,
+        }
+    }
+}
+
+impl<W: Write> Write for BoundedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.written.saturating_add(bytes.len() as u64) > self.limit {
+            return Err(io::Error::other("export exceeds the import byte limit"));
+        }
+        let written = self.inner.write(bytes)?;
+        self.written += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 fn checked_long(value: u64) -> Result<i64, ExchangeError> {
     i64::try_from(value)
         .map_err(|_| ExchangeError::Invalid("exchange integer exceeds signed 64-bit range"))
+}
+
+#[cfg(test)]
+mod export_limit_tests {
+    use super::*;
+    use crate::model::{RawMouseMovementMode, RawMouseRecord};
+    use crate::{SessionConfig, SharedByteBudget};
+
+    fn snapshot() -> SessionSnapshot {
+        let config = SessionConfig {
+            chunk_capacity: 4,
+            ..SessionConfig::default()
+        };
+        let mut session = crate::Session::new(
+            config.clone(),
+            SharedByteBudget::new(config.managed_memory_budget_bytes),
+            Default::default(),
+        )
+        .unwrap();
+        session.begin_collecting(1_000, true, false).unwrap();
+        for index in 0..4 {
+            session
+                .append(RawMouseRecord::new(
+                    index,
+                    index,
+                    1_000 + index as u64,
+                    index as u64 + 1,
+                    index as u64 + 1,
+                    RawMouseMovementMode::Relative,
+                ))
+                .unwrap();
+        }
+        session.stop();
+        session.snapshot().unwrap()
+    }
+
+    #[test]
+    fn bounded_export_refuses_to_write_more_than_the_import_limit() {
+        let snapshot = snapshot();
+        let mut bytes = Vec::new();
+        let error = export_writer_bounded(&mut bytes, &snapshot, None, "now", 32).unwrap_err();
+        assert!(error.to_string().contains("import byte limit"), "{error}");
+        assert!(!bytes.is_empty());
+    }
+
+    #[test]
+    fn unbounded_export_still_round_trips_through_the_importer() {
+        let snapshot = snapshot();
+        let mut bytes = Vec::new();
+        export_writer(&mut bytes, &snapshot, None, "now").unwrap();
+        let imported = import_reader(
+            std::io::Cursor::new(bytes),
+            SessionConfig::default(),
+            SharedByteBudget::new(SessionConfig::default().managed_memory_budget_bytes),
+        )
+        .unwrap();
+        assert_eq!(imported.snapshot.event_count(), snapshot.event_count());
+    }
 }

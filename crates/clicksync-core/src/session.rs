@@ -320,6 +320,7 @@ pub struct Session {
     capture_evidence: CaptureEvidence,
     session_revision: u64,
     raw_origin_ticks: Option<u64>,
+    origin_anchored: bool,
     last_logical_ticks: u64,
     segment_raw_start_ticks: u64,
     segment_logical_start_ticks: u64,
@@ -373,6 +374,7 @@ impl Session {
             capture_evidence: CaptureEvidence::complete(),
             session_revision: 0,
             raw_origin_ticks: None,
+            origin_anchored: false,
             last_logical_ticks: 0,
             segment_raw_start_ticks: 0,
             segment_logical_start_ticks: 0,
@@ -526,6 +528,7 @@ impl Session {
         self.capture_evidence = CaptureEvidence::complete();
         self.session_revision = self.session_revision.wrapping_add(1);
         self.raw_origin_ticks = None;
+        self.origin_anchored = false;
         self.last_logical_ticks = 0;
         self.segment_raw_start_ticks = 0;
         self.segment_logical_start_ticks = 0;
@@ -574,6 +577,7 @@ impl Session {
         if use_started_at_as_origin && self.raw_origin_ticks.is_none() {
             self.raw_origin_ticks = Some(started_at_raw_capture_ticks);
         }
+        self.origin_anchored |= use_started_at_as_origin;
         self.current_segment_id = segment_id;
         self.session_revision = self.session_revision.wrapping_add(1);
         Ok(())
@@ -708,7 +712,15 @@ impl Session {
             directory: self.directory.as_ref().map(Arc::clone),
             tail,
             segments: self.segments.as_ref().map(Arc::clone),
+            raw_origin_ticks: self.raw_origin_ticks,
+            origin_anchored: self.origin_anchored,
         })
+    }
+
+    /// Import restores the source origin before the first append so relative
+    /// timestamps keep the producer's common t0.
+    pub(crate) fn set_raw_origin_ticks(&mut self, ticks: u64) {
+        self.raw_origin_ticks = Some(ticks);
     }
 
     pub fn memory_layout(&self) -> MemoryLayout {
@@ -865,6 +877,8 @@ pub struct SessionSnapshot {
     directory: Option<Arc<Directory>>,
     tail: Option<Arc<Chunk>>,
     segments: Option<Arc<SegmentBuffer>>,
+    raw_origin_ticks: Option<u64>,
+    origin_anchored: bool,
 }
 
 impl Clone for SessionSnapshot {
@@ -886,6 +900,8 @@ impl Clone for SessionSnapshot {
             directory: self.directory.as_ref().map(Arc::clone),
             tail: self.tail.as_ref().map(Arc::clone),
             segments: self.segments.as_ref().map(Arc::clone),
+            raw_origin_ticks: self.raw_origin_ticks,
+            origin_anchored: self.origin_anchored,
         }
     }
 }
@@ -893,6 +909,14 @@ impl Clone for SessionSnapshot {
 impl SessionSnapshot {
     pub fn capture_evidence(&self) -> CaptureEvidence {
         self.capture_evidence
+    }
+
+    pub fn raw_origin_ticks(&self) -> Option<u64> {
+        self.raw_origin_ticks
+    }
+
+    pub fn origin_anchored(&self) -> bool {
+        self.origin_anchored
     }
 
     pub fn integrity(&self) -> CaptureIntegrity {

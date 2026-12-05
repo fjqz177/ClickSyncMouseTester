@@ -498,3 +498,53 @@ fn streaming_exchange_preserves_signed_maximum_and_rejects_source_overflow() {
         i64::MAX as u64
     );
 }
+
+#[test]
+fn dual_session_export_import_preserves_the_shared_origin() {
+    let config = SessionConfig {
+        chunk_capacity: 8,
+        timestamp_frequency: 10_000_000,
+        ..Default::default()
+    };
+    let mut session = Session::new(
+        config.clone(),
+        SharedByteBudget::new(512 * 1024 * 1024),
+        SessionMetadata::default(),
+    )
+    .unwrap();
+    session.begin_collecting(100_000_000, true, true).unwrap();
+    for index in 0..6 {
+        session
+            .append(RawMouseRecord::new(
+                1,
+                -1,
+                100_000_050 + index * 10_000,
+                index + 1,
+                index + 1,
+                clicksync_core::RawMouseMovementMode::Relative,
+            ))
+            .unwrap();
+    }
+    session.stop();
+    let original = session.snapshot().unwrap();
+    let before: Vec<_> = original
+        .events()
+        .map(|event| (event.raw_relative_ticks, event.logical_ticks))
+        .collect();
+    assert_eq!(before[0], (50, 50));
+    let mut bytes = Vec::new();
+    export_writer(&mut bytes, &original, None, "2026-12-05").unwrap();
+    let imported = import_reader(
+        Cursor::new(bytes),
+        config.clone(),
+        SharedByteBudget::new(512 * 1024 * 1024),
+    )
+    .unwrap();
+    let after: Vec<_> = imported
+        .snapshot
+        .events()
+        .map(|event| (event.raw_relative_ticks, event.logical_ticks))
+        .collect();
+    assert_eq!(before, after);
+    assert_eq!(imported.snapshot.raw_origin_ticks(), Some(100_000_000));
+}

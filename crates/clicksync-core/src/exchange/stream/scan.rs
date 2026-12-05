@@ -135,6 +135,8 @@ impl<'de> Visitor<'de> for SessionSeed {
                     evidence_seen = true;
                     session.capture_evidence = map.next_value()?;
                 }
+                "o" | "raworiginticks" => session.raw_origin_ticks = map.next_value()?,
+                "u" | "startedatorigin" => session.started_at_origin = map.next_value()?,
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
