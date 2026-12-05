@@ -558,7 +558,8 @@ impl AppRuntime {
                 if let Some(frame) = &frame {
                     frame.wait().await;
                 } else {
-                    Timer::after(Duration::from_millis(20)).await;
+                    let idle = runtime.borrow().driver_target.is_none();
+                    Timer::after(Duration::from_millis(if idle { 100 } else { 20 })).await;
                 }
                 if runtime.borrow().is_closed() {
                     break;

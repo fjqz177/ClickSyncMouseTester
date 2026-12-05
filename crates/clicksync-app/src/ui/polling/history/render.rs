@@ -1,6 +1,7 @@
 use super::geometry::{Geometry, HISTORY_MS, MAX_SCROLL_AHEAD_MS, STROKE_WIDTH};
 use super::motion::{Head, Seam, TAIL_MS};
 use super::*;
+use crate::i18n::{Locale, strings::performance, strings::polling as S};
 
 const EMPTY_OPACITY: f32 = 0.48;
 
@@ -114,6 +115,7 @@ struct State {
     sampled: Option<Arc<crate::product::polling_stream::Frame>>,
     running: bool,
     palette: design::Palette,
+    locale: Locale,
     scale: Scale,
     maximum: f64,
     clock: Clock,
@@ -139,6 +141,7 @@ impl HistoryChart {
                 sampled: None,
                 running: false,
                 palette: design::Palette::for_theme(true),
+                locale: Locale::default(),
                 scale: Scale::default(),
                 maximum: INITIAL_MAXIMUM,
                 clock: Clock::default(),
@@ -162,6 +165,7 @@ impl HistoryChart {
         frame: Option<Arc<crate::product::polling_stream::Frame>>,
         running: bool,
         palette: design::Palette,
+        locale: Locale,
         stream: Option<(crate::product::polling_stream::Reader, u64, u64)>,
         cx: &mut Context<Self>,
     ) {
@@ -176,13 +180,15 @@ impl HistoryChart {
             || state.palette.hairline != palette.hairline
             || state.palette.muted != palette.muted
             || state.palette.accent != palette.accent;
+        let locale_changed = state.locale != locale;
         let running = running
             && frame
                 .as_ref()
                 .is_some_and(|frame| !frame.history.is_empty());
         let phase_changed = state.running != running;
         let stream_changed = !same_stream(&state.stream, &stream);
-        if !data_changed && !palette_changed && !phase_changed && !stream_changed {
+        if !data_changed && !palette_changed && !locale_changed && !phase_changed && !stream_changed
+        {
             return;
         }
         let now = Instant::now();
@@ -222,6 +228,7 @@ impl HistoryChart {
             state.sampled = None;
         }
         state.palette = palette;
+        state.locale = locale;
         state.frame = frame;
         state.stream = stream;
         state.running = running;
@@ -389,6 +396,7 @@ impl State {
             muted: palette.muted,
             hairline: palette.hairline,
             accent: palette.accent,
+            locale: self.locale,
         };
         if self.axes.as_ref().is_none_or(|axes| axes.key != axes_key) {
             self.axes = Some(Axes::new(axes_key, window));
@@ -628,6 +636,7 @@ struct AxesKey {
     muted: u32,
     hairline: u32,
     accent: u32,
+    locale: Locale,
 }
 
 struct Axes {
@@ -675,9 +684,9 @@ impl Axes {
         for index in 0..=4 {
             let fraction = index as f32 / 4.0;
             let value = if index == 4 {
-                "NOW".into()
+                key.locale.of(S::NOW).into()
             } else {
-                format!("-{}s", 3.0 - fraction * 3.0)
+                S::seconds_ago(key.locale, f64::from(3.0 - fraction * 3.0))
             };
             labels.push((
                 shape(window, value, 11.0, key.muted),
@@ -699,7 +708,12 @@ impl Axes {
             key.hairline,
         );
         Self {
-            live: shape(window, "LIVE".into(), 11.0, key.accent),
+            live: shape(
+                window,
+                key.locale.of(performance::LIVE).into(),
+                11.0,
+                key.accent,
+            ),
             key,
             watermark,
             labels,

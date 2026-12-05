@@ -1155,10 +1155,12 @@ impl GpuiHost {
             navigation::Action::Language if self.menu.accepts_input() => {
                 self.settings.locale = self.settings.locale.toggled();
                 self.save_settings();
+                self.refresh_summary(cx);
             }
             navigation::Action::Theme if self.menu.accepts_input() => {
                 self.settings.dark = !self.settings.dark;
                 self.save_settings();
+                self.refresh_summary(cx);
             }
             navigation::Action::Github if self.menu.accepts_input() => {
                 cx.open_url("https://github.com/Nuitfanee/ClickSyncMouseTester")

@@ -307,7 +307,7 @@ impl GpuiHost {
                 )
             });
             chart.update(cx, |chart, cx| {
-                chart.update(frame, running, palette, stream, cx)
+                chart.update(frame, running, palette, self.settings.locale, stream, cx)
             });
         }
     }

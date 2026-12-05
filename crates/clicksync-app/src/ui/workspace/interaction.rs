@@ -605,7 +605,7 @@ impl GpuiHost {
         }
     }
 
-    fn sync_summary_readout(&self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn sync_summary_readout(&self, cx: &mut Context<Self>) {
         if let Some(frame) = &self.workspace.interaction {
             let text = self.workspace_summary_text();
             frame.summary.update(cx, |summary, _| {
@@ -614,6 +614,13 @@ impl GpuiHost {
                 summary.dark = self.settings.dark;
                 summary.locale = self.settings.locale;
             });
+        }
+    }
+
+    pub(in crate::ui) fn refresh_summary(&self, cx: &mut Context<Self>) {
+        self.sync_summary_readout(cx);
+        if let Some(interaction) = &self.workspace.interaction {
+            interaction.notify_summary(cx);
         }
     }
 

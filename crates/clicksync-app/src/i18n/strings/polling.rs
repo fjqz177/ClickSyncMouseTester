@@ -1,6 +1,6 @@
 //! Localized strings for report rate test.
 
-use crate::i18n::{Loc, loc};
+use crate::i18n::{Loc, Locale, loc, tfmt};
 
 pub(crate) const INTERRUPTED_CLEAR: Loc = loc(
     "本次测量已中断，可重新测试或结束并清空。",
@@ -76,6 +76,11 @@ pub(crate) const PEAK_TIER: Loc = loc("峰值档位", "PEAK TIER");
 pub(crate) const EMPTY_PACKETS: Loc = loc("空包率", "EMPTY PACKETS");
 pub(crate) const RATE_HISTORY: Loc = loc("回报率历史", "RATE HISTORY");
 pub(crate) const LAST_3_SECONDS: Loc = loc("最近 3 秒", "LAST 3 SECONDS");
+pub(crate) const NOW: Loc = loc("现在", "NOW");
+
+pub(crate) fn seconds_ago(locale: Locale, seconds: f64) -> String {
+    tfmt!(locale, "-{seconds}s", "-{seconds}s")
+}
 pub(crate) const CONNECT_MOVE_HINT: Loc = loc(
     "请连接并移动鼠标以确认设备。",
     "Connect and move a mouse to identify it.",
