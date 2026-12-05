@@ -171,6 +171,11 @@ impl ChartView {
         }
         report
     }
+
+    /// The actual plot rectangle after the reserved axis gutter.
+    pub(crate) fn plot_bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
     #[cfg(feature = "ui-restoration-probe")]
     pub(crate) fn result_for_report(&self) -> Arc<ChartResult> {
         self.result.clone()
@@ -947,13 +952,7 @@ impl ChartView {
         } else {
             (60.0, 24.0, 20.0, 40.0)
         };
-        self.bounds = Bounds {
-            origin: outer.origin + point(px(left), px(top)),
-            size: size(
-                (outer.size.width - px(left + right)).max(px(1.0)),
-                (outer.size.height - px(top + bottom)).max(px(1.0)),
-            ),
-        };
+        self.bounds = inset_plot_bounds(outer, left, top, right, bottom);
         self.report.logical_bounds = [
             f32::from(self.bounds.origin.x),
             f32::from(self.bounds.origin.y),
@@ -1350,14 +1349,25 @@ impl ChartView {
     }
 }
 
-pub(crate) fn workspace_plot_bounds(outer: Bounds<Pixels>) -> Bounds<Pixels> {
+fn inset_plot_bounds(
+    outer: Bounds<Pixels>,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+) -> Bounds<Pixels> {
     Bounds {
-        origin: outer.origin + point(px(48.0), px(10.0)),
+        origin: outer.origin + point(px(left), px(top)),
         size: size(
-            (outer.size.width - px(56.0)).max(px(1.0)),
-            (outer.size.height - px(38.0)).max(px(1.0)),
+            (outer.size.width - px(left + right)).max(px(1.0)),
+            (outer.size.height - px(top + bottom)).max(px(1.0)),
         ),
     }
+}
+
+/// Fallback for the frame before the chart has published its real bounds.
+pub(crate) fn workspace_plot_bounds(outer: Bounds<Pixels>) -> Bounds<Pixels> {
+    inset_plot_bounds(outer, 48.0, 10.0, 8.0, 28.0)
 }
 
 fn equal_scale(mut view: Viewport, aspect: f64) -> Viewport {
@@ -1579,5 +1589,20 @@ mod readout_field_tests {
             ReadoutField::Axis("X").width(),
             ReadoutField::Axis("Y").width()
         );
+    }
+
+    #[test]
+    fn workspace_plot_bounds_follow_the_reserved_gutter() {
+        let outer = Bounds {
+            origin: point(px(10.0), px(20.0)),
+            size: size(px(500.0), px(300.0)),
+        };
+        let narrow = workspace_plot_bounds(outer);
+        let wide = inset_plot_bounds(outer, 90.0, 10.0, 8.0, 28.0);
+        assert_eq!(narrow.origin.x, outer.origin.x + px(48.0));
+        assert_eq!(narrow.size.width, px(444.0));
+        assert_eq!(wide.origin.x, outer.origin.x + px(90.0));
+        assert_eq!(wide.size.width, px(402.0));
+        assert!(wide.size.width < narrow.size.width);
     }
 }

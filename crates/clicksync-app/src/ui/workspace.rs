@@ -1835,8 +1835,17 @@ impl GpuiHost {
                             canvas(
                                 move |bounds, _, cx| {
                                     let _ = trajectory_host.update(cx, |host, _| {
+                                        let plot = host
+                                            .analysis_chart()
+                                            .map(|chart| chart.borrow().plot_bounds())
+                                            .filter(|plot| {
+                                                plot.size.width > px(0.0)
+                                                    && plot.size.height > px(0.0)
+                                            });
                                         host.workspace.trajectory_bounds =
-                                            crate::chart_view::workspace_plot_bounds(bounds);
+                                            plot.unwrap_or_else(|| {
+                                                crate::chart_view::workspace_plot_bounds(bounds)
+                                            });
                                     });
                                 },
                                 |_, _, _, _| {},

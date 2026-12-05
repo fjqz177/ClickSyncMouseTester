@@ -425,12 +425,12 @@ pub(super) fn ingest_local(
         owner.revoke_stale_publications(&state, &publication);
         let publish_due = retry_at.is_none_or(|deadline| Instant::now() >= deadline);
         if publish_due
-            && let Err(error) =
-                owner.publish_latest_prefix(&state, &publication.all, &mut last_prefix)
+            && owner
+                .publish_latest_prefix(&state, &publication.all, &mut last_prefix)
+                .is_err()
         {
-            owner.fault(&state, error);
-            owner.revoke_stale_publications(&state, &publication);
-            request_fault_stop(owner.generation, &mut fault_stop_generation, &requests);
+            // Preview copies are best-effort: a transient budget failure must
+            // never turn a valid capture into an incomplete one or stop it.
             retry_at = Some(Instant::now() + OWNER_RETRY_DELAY);
             worked = false;
         }

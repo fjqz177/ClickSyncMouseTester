@@ -1186,9 +1186,9 @@ fn ingest_loop(
             owner.deferred = deferred;
         }
         owner.publish_summary(&state);
-        if let Err(error) = owner.publish_latest_prefix(&state, &latest_prefix, &mut last_prefix) {
-            owner.fault(&state, error);
-        }
+        // Preview prefixes are disposable; a failed copy is retried after the
+        // next message instead of faulting the capture.
+        let _ = owner.publish_latest_prefix(&state, &latest_prefix, &mut last_prefix);
         last_published = Instant::now();
     }
     let final_snapshot = latest_snapshot
