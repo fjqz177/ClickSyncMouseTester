@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 3843063..7eb392c 100644
+index 3843063..045289f 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -42,6 +42,7 @@ default = [
@@ -10,6 +10,15 @@ index 3843063..7eb392c 100644
  leak-detection = ["backtrace"]
  macos-blade = [
      "blade-graphics",
+@@ -375,7 +376,7 @@ features = ["union"]
+ version = "2.0"
+ 
+ [dependencies.stacksafe]
+-version = "0.1"
++version = "=1.0.3"
+ 
+ [dependencies.strum]
+ version = "0.27.2"
 @@ -386,7 +387,7 @@ version = "0.2.2"
  package = "gpui_sum_tree"
  
@@ -1976,6 +1985,19 @@ index 758d06e..f3060f1 100644
              contour_count: self.contour_count,
              color: self.color,
          }
+diff --git a/src/taffy.rs b/src/taffy.rs
+index 29b4ce6..edd7848 100644
+--- a/src/taffy.rs
++++ b/src/taffy.rs
+@@ -309,7 +309,7 @@ impl ToTaffy<taffy::style::Style> for Style {
+             unit: &Option<u16>,
+         ) -> Vec<taffy::GridTemplateComponent<T>> {
+             // grid-template-columns: repeat(<number>, minmax(0, 1fr));
+-            unit.map(|count| vec![repeat(count, vec![minmax(length(0.0), fr(1.0))])])
++            unit.map(|count| vec![repeat(count, vec![minmax(length(0.0_f32), fr(1.0_f32))])])
+                 .unwrap_or_default()
+         }
+ 
 diff --git a/src/text_system.rs b/src/text_system.rs
 index 85a3133..3256cec 100644
 --- a/src/text_system.rs
