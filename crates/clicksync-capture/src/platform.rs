@@ -836,28 +836,17 @@ impl WindowState {
 
     fn publish_devices(&mut self) -> io::Result<()> {
         let descriptors = self.capture.directory();
-        let expires = Instant::now() + CONTROL_TIMEOUT;
-        loop {
-            match self.devices.try_lock() {
-                Ok(mut devices) => {
-                    *devices = descriptors;
-                    return Ok(());
-                }
-                Err(TryLockError::Poisoned(_)) => {
-                    return Err(io::Error::other(
-                        "Raw Input device directory lock is poisoned",
-                    ));
-                }
-                Err(TryLockError::WouldBlock) => {
-                    if Instant::now() >= expires || self.shutdown.load(Ordering::Acquire) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "Raw Input device directory publication timed out",
-                        ));
-                    }
-                    thread::sleep(Duration::from_millis(1));
-                }
+        match self.devices.try_lock() {
+            Ok(mut devices) => {
+                *devices = descriptors;
+                Ok(())
             }
+            Err(TryLockError::Poisoned(_)) => Err(io::Error::other(
+                "Raw Input device directory lock is poisoned",
+            )),
+            // The reader holds the directory only briefly. Skip this publication
+            // rather than blocking the source thread; the next Discover retries.
+            Err(TryLockError::WouldBlock) => Ok(()),
         }
     }
 
@@ -1184,9 +1173,10 @@ unsafe extern "system" fn window_proc(
                     }
                     state.capture.remove_device(lparam as usize);
                 }
-                if state.refresh_devices().is_err() {
-                    state.capture.disconnected();
-                }
+                // Device arrival enumeration is advisory. A failure here must
+                // not invalidate a capture whose selected devices are intact;
+                // removal of a selected device is handled by remove_device.
+                let _ = state.refresh_devices();
                 return 0;
             }
             WM_CLOSE => {
@@ -1847,6 +1837,30 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(!window.capture.is_active());
         assert!(!window.capture.running);
+    }
+
+    #[test]
+    fn device_directory_publication_never_blocks_the_source_thread() {
+        let (capture, _) = capture(8);
+        let (_, commands) = mpsc::sync_channel(1);
+        let devices = Arc::new(Mutex::new(Vec::new()));
+        let held = devices.clone();
+        let guard = held.lock().unwrap();
+        let mut window = WindowState {
+            capture,
+            inputs: None,
+            devices,
+            commands,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            frequency: 10_000_000,
+            discovery: devices::Discovery::default(),
+            paths_by_handle: HashMap::new(),
+        };
+        window.publish_devices().unwrap();
+        assert!(held.try_lock().is_err());
+        drop(guard);
+        window.publish_devices().unwrap();
+        assert_eq!(held.lock().unwrap().len(), 2);
     }
 
     #[test]

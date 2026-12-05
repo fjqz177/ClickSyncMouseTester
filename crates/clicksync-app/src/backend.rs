@@ -1284,7 +1284,7 @@ impl SessionOwner {
             .as_ref()
             .is_none_or(|p| p.received_sequence != self.received_sequence);
         // Publish genuine fixed prefixes at preview cadence; consumers still coalesce latest-only.
-        if changed || (newer && last.elapsed() >= Duration::from_micros(8_333)) {
+        if changed || (newer && last.elapsed() >= Duration::from_micros(16_666)) {
             let prefix = self.fixed_prefix(state)?;
             *latest.lock().expect("prefix publication lock") = Some(prefix);
             *last = Instant::now();
