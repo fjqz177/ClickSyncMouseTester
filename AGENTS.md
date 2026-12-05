@@ -7,7 +7,7 @@
 - 仅 Windows x64（Raw Input、D3D11、命名管道）。平台代码放在 `cfg(windows)` 之后，其他平台保留空实现。
 - 工具链由 `rust-toolchain.toml` 钉死，edition 2024，let-chain 可直接用。
 - 依赖全部 `=` 精确锁版，`Cargo.lock` 入库；构建与测试带 `--locked`，新增依赖同样用 `=`，锁文件变更属于本次改动。多个 crate 共用的依赖在根 `Cargo.toml` 的 `[workspace.dependencies]` 锁版本，crate 内写 `xxx.workspace = true`，feature 仍按各 crate 需要就地追加；`edition` / `rust-version` / `version` 等同样继承 `[workspace.package]`。
-- GPUI 是本地改过的 vendored 副本：`vendor/gpui-0.2.2` 经根 `Cargo.toml` 的 `[patch.crates-io]` 生效并被 workspace `exclude`，来源与本地补丁清单记在 `vendor/GPUI-SOURCE.toml`，与官方 0.2.2 的全部差异存在 `vendor/gpui-0.2.2.patch`。要改 GPUI 行为就直接改 vendor 目录，同步 `local_patch`，并重新生成 patch；`scripts/gpui-verify.ps1` 会下载官方 crate、校 sha256、打 patch 后与 vendor 逐字节比对，CI 每次都跑。
+- GPUI 是本地改过的 vendored 副本：`vendor/gpui-0.2.2` 经根 `Cargo.toml` 的 `[patch.crates-io]` 生效并被 workspace `exclude`，来源与本地补丁清单记在 `vendor/GPUI-SOURCE.toml`，与官方 0.2.2 的全部差异存在 `vendor/gpui-0.2.2.patch`。要改 GPUI 行为就直接改 vendor 目录，同步 `local_patch`，再运行 `scripts/gpui-refresh-patch.ps1` 重新生成 patch（脚本会自动跑 `gpui-verify.ps1` 校验）；`scripts/gpui-verify.ps1` 会下载官方 crate、校 sha256、打 patch 后与 vendor 逐字节比对，CI 每次都跑。
 
 ## 构建与测试
 
