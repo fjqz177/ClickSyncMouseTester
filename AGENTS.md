@@ -7,7 +7,7 @@
 - 仅 Windows x64（Raw Input、D3D11、命名管道）。平台代码放在 `cfg(windows)` 之后，其他平台保留空实现。
 - 工具链由 `rust-toolchain.toml` 钉死，edition 2024，let-chain 可直接用。
 - 依赖全部 `=` 精确锁版，`Cargo.lock` 入库；构建与测试带 `--locked`，新增依赖同样用 `=`，锁文件变更属于本次改动。多个 crate 共用的依赖在根 `Cargo.toml` 的 `[workspace.dependencies]` 锁版本，crate 内写 `xxx.workspace = true`，feature 仍按各 crate 需要就地追加；`edition` / `rust-version` / `version` 等同样继承 `[workspace.package]`。
-- GPUI 是本地改过的 vendored 副本：`vendor/gpui-0.2.2` 经根 `Cargo.toml` 的 `[patch.crates-io]` 生效并被 workspace `exclude`，来源与本地补丁清单记在 `vendor/GPUI-SOURCE.toml`，与官方 0.2.2 的全部差异存在 `vendor/gpui-0.2.2.patch`。要改 GPUI 行为就直接改 vendor 目录，同步 `local_patch`，再运行 `scripts/gpui-refresh-patch.ps1` 重新生成 patch（脚本会自动跑 `gpui-verify.ps1` 校验）；`scripts/gpui-verify.ps1` 会下载官方 crate、校 sha256、打 patch 后与 vendor 逐字节比对，CI 每次都跑。
+- GPUI 是本地改过的 vendored 副本：`vendor/gpui-0.2.2` 经根 `Cargo.toml` 的 `[patch.crates-io]` 生效并被 workspace `exclude`，来源与本地补丁清单记在 `vendor/GPUI-SOURCE.toml`，与官方 0.2.2 的全部差异存在 `vendor/gpui-0.2.2.patch`。要改 GPUI 行为直接改 vendor 目录；改动后必须同步 `local_patch` 并重生成 patch，流程见 `## 脚本`。
 
 ## 构建与测试
 
@@ -22,10 +22,28 @@ cargo fmt --all   # 提交前；仓库当前 fmt 干净
 别名在 `.cargo/config.toml`。`dev-opt` 是独立 profile，`dev` 保持原样，`cargo test` 的行为不受影响。
 
 - `clicksync-app/tests/capture.rs` 断言 `target/<profile>/clicksync-capture.exe` 存在（或 `CLICKSYNC_CAPTURE_EXE` 指向它）。Cargo 只构建被选中包的 bin，单独跑 `cargo test -p clicksync-app` 前先 `cargo capture`；`cargo t` 不需要。
-- `scripts/check-pins.ps1` 机器检查"注册表依赖全部 `=`"，CI 每次跑；新增依赖不合规会在 CI 失败。
 - 图表/GPU 测试要求真实 D3D11 硬件设备（只走 `D3D_DRIVER_TYPE_HARDWARE`，没有 WARP 回退）。
 - 分配契约：采集、图表分析等热路径用 `allocation_counter::measure` 断言 `count_total == 0`，由测试强制执行；改动热路径时保持这些断言成立。常驻内存统一从 `SharedByteBudget` 预留（`BudgetReservation` 析构即释放）。
 - 部分测试会落 JSON 报告：默认写到 `artifacts/<阶段>/`（已 gitignore），设置 `CLICKSYNC_*_REPORT_DIR` 可改位置。
+
+## 脚本
+
+`scripts/` 下三个脚本是构建契约的检查与生成入口。CI 的脚本步骤只跑 `check-pins.ps1` 与 `gpui-verify.ps1`；会写工作区的 `gpui-refresh-patch.ps1` 只在本地手动跑。
+
+| 脚本 | 何时运行 | 行为与完成条件 |
+| --- | --- | --- |
+| `check-pins.ps1` | 增删或改动依赖后，或想本地复现 CI | 用 `cargo metadata --no-deps` 检查所有 workspace 成员的注册表依赖是否 `=` 锁版；全部合规打印 `OK` 并返回 0，否则列出违规并以非零退出。 |
+| `gpui-verify.ps1` | 改动 `vendor/gpui-0.2.2` 或 `vendor/gpui-0.2.2.patch` 后 | 从 cargo 缓存或 crates.io 取官方 gpui 0.2.2，校 `GPUI-SOURCE.toml` 的 `archive_sha256`，在 crate 根应用 patch 后与 vendor 逐字节比对；漂移即非零退出。只读，不改工作区。 |
+| `gpui-refresh-patch.ps1` | 有意修改 vendor 后 | 取官方 crate 并校 sha256，在临时 git 仓库提交官方树，再用 vendor 覆盖它，生成标准 `a/` `b/` 前缀 patch 写回 `vendor/gpui-0.2.2.patch`，再自动跑 `gpui-verify.ps1`；verify 失败会恢复旧 patch 并非零退出。 |
+
+修改 GPUI 的固定顺序：
+
+1. 改 `vendor/gpui-0.2.2`。
+2. 同步 `vendor/GPUI-SOURCE.toml` 的 `local_patch`；工具链变化时连同 `rust_toolchain`。
+3. 在仓库内运行 `./scripts/gpui-refresh-patch.ps1`。
+4. 检查生成的 `vendor/gpui-0.2.2.patch` 与 `git status`，然后提交。
+
+完成条件是第 3 步成功、第 4 步的 patch 只包含预期改动；生成脚本只写 patch，不代写 `local_patch`。两个 GPUI 脚本都接受 `-Keep`（verify 保留解压后的官方 crate，refresh 保留临时 git 仓库），都可在仓库内任意子目录运行；它们依赖 `git` 和 `tar`，refresh 另需 `rustc`（提醒 `rust_toolchain` 不一致）与 Windows 的 `robocopy`。
 
 ## 架构
 
@@ -53,4 +71,4 @@ cargo fmt --all   # 提交前；仓库当前 fmt 干净
 
 `.gitignore` 只忽略构建产物（`target/`、`artifacts/`、`.codegraph/` 等）和个人目录（`plans/`、`.vscode/`、`.codex/`、`.agents/`）；`docs/`、`scripts/`、`.github/`、本文件和所有 `*.md` 都入库。行尾由 `.gitattributes` 统一为 LF。
 
-CI 在 `.github/workflows/ci.yml`（`windows-latest`）：`fmt --check`、`=` 锁版检查、`clippy -D warnings`、core/ipc/capture 三个无硬件依赖 crate 的测试、chart 的 CPU 测试、app 的 CPU 单元测试与集成测试（`--lib` 与 `product_flow`/`performance_analysis`/`chart_focus`/`chart_secondary`）、全部测试目标只编译不运行，以及 GPUI 漂移校验。chart/app 的 GPU 测试（如 `chart_finalization`）需要真实 D3D11 设备且没有 `#[ignore]`，CI 只编译不执行它们。
+CI 在 `.github/workflows/ci.yml`（`windows-latest`）：`fmt --check`、`clippy -D warnings`、core/ipc/capture 三个无硬件依赖 crate 的测试、chart 的 CPU 测试、app 的 CPU 单元测试与集成测试（`--lib` 与 `product_flow`/`performance_analysis`/`chart_focus`/`chart_secondary`）、全部测试目标只编译不运行，以及 `## 脚本` 里的 `check-pins.ps1` 与 `gpui-verify.ps1`。chart/app 的 GPU 测试（如 `chart_finalization`）需要真实 D3D11 设备且没有 `#[ignore]`，CI 只编译不执行它们。
