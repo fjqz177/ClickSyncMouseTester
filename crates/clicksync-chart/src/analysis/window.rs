@@ -81,7 +81,7 @@ pub(super) fn evaluate(
             while left_cursor < raw.len() && time - times(left_cursor) > half {
                 left_cursor += 1;
             }
-            while right_cursor + 1 < raw.len() && times(right_cursor + 1) - time <= half {
+            while right_cursor + 1 < raw.len() && (times(right_cursor + 1) - time).abs() <= half {
                 right_cursor += 1;
             }
         }
@@ -136,13 +136,8 @@ pub(super) fn evaluate(
     result
 }
 
-pub(super) fn stable_end(
-    raw: &[Sample],
-    start: usize,
-    parameters: &ChartParameters,
-    non_monotonic: bool,
-) -> usize {
-    if non_monotonic || raw.len() <= 1 {
+pub(super) fn stable_end(raw: &[Sample], start: usize, parameters: &ChartParameters) -> usize {
+    if raw.len() <= 1 {
         return 0;
     }
     let (half, minimum) = settings(parameters);

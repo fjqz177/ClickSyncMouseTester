@@ -5,6 +5,8 @@ const EPS: f64 = 1e-9;
 const FIT_POINTS: usize = 64;
 const MIN_AXIS_DOMINANCE: f64 = 0.9;
 const VARIATION_WARNING_DEGREES: f64 = 3.0;
+const MAX_PENDING_SEGMENTS: usize = 4096;
+const MAX_PENDING_MS: f64 = 5_000.0;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TraceStroke {
@@ -131,6 +133,17 @@ impl CalibrationEngine {
         };
         let direction = sign(dx);
         let active_direction = self.active.as_ref().unwrap().direction;
+        if self.pending.len() >= MAX_PENDING_SEGMENTS
+            || self
+                .pending
+                .first()
+                .is_some_and(|segment| time_ms - segment.time > MAX_PENDING_MS)
+        {
+            // A long vertical or reversing run is not a short reversal to
+            // absorb; keep the buffer bounded and continue from the active stroke.
+            self.pending.clear();
+            self.opposite = 0.0;
+        }
         if !self.pending.is_empty() {
             if direction == 0 || (active_direction != 0 && direction != active_direction) {
                 self.buffer(segment);
@@ -496,5 +509,15 @@ mod trace_tests {
                 assert_eq!(current.points, expected);
             }
         }
+    }
+    #[test]
+    fn long_vertical_pending_is_bounded() {
+        let mut engine = CalibrationEngine::default();
+        engine.push(10, 0, 0.0);
+        engine.push(-10, 0, 1.0);
+        for index in 0..10_000 {
+            engine.push(0, 1, 2.0 + index as f64);
+        }
+        assert!(engine.pending.len() <= MAX_PENDING_SEGMENTS);
     }
 }

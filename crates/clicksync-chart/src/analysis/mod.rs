@@ -80,6 +80,7 @@ pub struct ChartEngine {
     velocity_cache: Option<velocity::VelocityCache>,
     revisable_sample: usize,
     non_monotonic: bool,
+    monotonic_since: usize,
 }
 
 impl ChartEngine {
@@ -111,6 +112,7 @@ impl ChartEngine {
             velocity_cache: None,
             revisable_sample: 0,
             non_monotonic: false,
+            monotonic_since: 0,
         })
     }
 
@@ -210,11 +212,12 @@ impl ChartEngine {
         }
         self.state.content_version += 1;
         self.read_new(prefix, &mut work);
+        let non_monotonic = self.non_monotonic;
         if self.parameters.metric.velocity() && prefix.len() > old_end {
             changed_blocks = self.update_velocity(prefix, &mut work, &mut changes);
         } else if prefix.len() > old_end {
             let start = if self.parameters.metric.window() {
-                if self.non_monotonic {
+                if non_monotonic {
                     0
                 } else {
                     self.revisable_sample
@@ -247,7 +250,7 @@ impl ChartEngine {
                 self.raw[start..].to_vec()
             };
             changed_blocks = self.replace_output(from, replacement, &mut work, &mut changes);
-            changes.push(if self.non_monotonic && self.parameters.metric.window() {
+            changes.push(if non_monotonic && self.parameters.metric.window() {
                 Change::Rebuild {
                     source_range: from..prefix.len(),
                     reason: RebuildReason::NonMonotonicTime,
@@ -266,12 +269,13 @@ impl ChartEngine {
             self.state.revisable_from = prefix.len();
             self.velocity_cache = None;
         } else if self.parameters.metric.window() {
-            self.revisable_sample = window::stable_end(
-                &self.raw,
-                self.revisable_sample,
-                &self.parameters,
-                self.non_monotonic,
-            );
+            let floor = if non_monotonic {
+                self.monotonic_since
+            } else {
+                self.revisable_sample
+            };
+            self.revisable_sample = window::stable_end(&self.raw, floor, &self.parameters);
+            self.non_monotonic = false;
             self.state.revisable_from = self
                 .raw
                 .get(self.revisable_sample)
@@ -349,6 +353,7 @@ impl ChartEngine {
                         .is_some_and(|p| p.point.x.value() > x.value())
                     {
                         self.non_monotonic = true;
+                        self.monotonic_since = self.raw.len();
                     }
                     self.sums.push(self.sums.last().unwrap() + y.value());
                     self.raw.push(sample);

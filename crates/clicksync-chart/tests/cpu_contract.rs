@@ -313,3 +313,37 @@ fn independent_datasets_keep_independent_cutoffs_and_generations() {
     assert_eq!(query(pa, 0..9, &params).unwrap().data_version.end, 9);
     assert_eq!(query(pb, 0..3, &params).unwrap().data_version.end, 3);
 }
+
+#[test]
+fn a_non_monotonic_sample_does_not_force_full_history_rebuilds_forever() {
+    let mut session = common::session(4, "non-monotonic-tail");
+    session.begin_collecting(1_000, true, false).unwrap();
+    for index in 0..20 {
+        session
+            .append(common::record(index, 1_000 + index as u64 * 1_000))
+            .unwrap();
+    }
+    session.append(common::record(20, 5_000)).unwrap();
+    let mut engine = ChartEngine::new(
+        common::parameters(Metric::CountTrend(Axis::X), TimeBasis::RawCapture),
+        4,
+    )
+    .unwrap();
+    let first = engine
+        .advance(FixedPrefix::new(DatasetId(3), &session.snapshot().unwrap()))
+        .unwrap();
+    assert!(first.work.derived_evaluations > 0);
+    for index in 21..200 {
+        session
+            .append(common::record(index, 20_000 + (index - 21) as u64 * 1_000))
+            .unwrap();
+    }
+    let delta = engine
+        .advance(FixedPrefix::new(DatasetId(3), &session.snapshot().unwrap()))
+        .unwrap();
+    assert!(
+        delta.work.derived_evaluations < 190,
+        "{} evaluations",
+        delta.work.derived_evaluations
+    );
+}
