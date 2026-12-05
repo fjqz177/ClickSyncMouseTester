@@ -217,7 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::thread::yield_now();
             };
             let mut pixels = readback.bgra;
-            for p in pixels.chunks_exact_mut(4) {
+            for p in pixels.as_chunks_mut::<4>().0 {
                 let alpha = f32::from(p[3]) / 255.0;
                 for channel in &mut p[..3] {
                     *channel = (f32::from(*channel) + 248.0 * (1.0 - alpha))

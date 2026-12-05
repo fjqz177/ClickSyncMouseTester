@@ -2176,9 +2176,9 @@ mod tests {
                 let (header, bytes) = worker.data();
                 if header.kind == FrameKind::Batch {
                     assert_eq!(header.generation, 1);
-                    for bytes in bytes.chunks_exact(WIRE_RECORD_BYTES) {
-                        let captured =
-                            CapturedRecord::decode(1, bytes.try_into().unwrap()).unwrap();
+                    let (records, _) = bytes.as_chunks::<WIRE_RECORD_BYTES>();
+                    for bytes in records {
+                        let captured = CapturedRecord::decode(1, bytes).unwrap();
                         let index = (expected - 1) / 2;
                         assert_eq!(captured.record.capture_sequence, expected);
                         assert_eq!(captured.record.timing_sequence, index + 1);
@@ -2228,9 +2228,9 @@ mod tests {
                 match header.kind {
                     FrameKind::Batch => {
                         assert_eq!(header.generation, 1);
-                        for bytes in bytes.chunks_exact(WIRE_RECORD_BYTES) {
-                            let captured =
-                                CapturedRecord::decode(1, bytes.try_into().unwrap()).unwrap();
+                        let (records, _) = bytes.as_chunks::<WIRE_RECORD_BYTES>();
+                        for bytes in records {
+                            let captured = CapturedRecord::decode(1, bytes).unwrap();
                             assert_eq!(captured.record.capture_sequence, expected);
                             expected += 1;
                         }

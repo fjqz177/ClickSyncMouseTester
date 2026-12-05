@@ -845,14 +845,13 @@ fn receive_data(
             }
             match header.kind {
                 FrameKind::Batch => {
-                    let records = payload[..header.payload_bytes]
-                        .chunks_exact(WIRE_RECORD_BYTES)
+                    let (record_bytes, _) =
+                        payload[..header.payload_bytes].as_chunks::<WIRE_RECORD_BYTES>();
+                    let records = record_bytes
+                        .iter()
                         .map(|bytes| {
-                            CapturedRecord::decode(
-                                header.generation,
-                                bytes.try_into().expect("validated wire record width"),
-                            )
-                            .map_err(|error| error.to_string())
+                            CapturedRecord::decode(header.generation, bytes)
+                                .map_err(|error| error.to_string())
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(Some(IngestMessage::Batch {

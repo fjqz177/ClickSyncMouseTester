@@ -1707,7 +1707,9 @@ fn write_probe_frame(
         encoder.set_color(png::ColorType::Rgba);
         let pixels: Vec<_> = frame
             .bgra
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[2], p[1], p[0], p[3]])
             .collect();
         let mut writer = encoder.write_header()?;

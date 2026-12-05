@@ -146,12 +146,9 @@ fn actual_capture_drains_both_datasets_then_publishes_fixed_gpu_query_and_export
             pixels.is_some()
         });
         let pixels = pixels.unwrap();
-        assert!(pixels.bgra.chunks_exact(4).any(|p| p[3] > 0));
-        let rgba: Vec<_> = pixels
-            .bgra
-            .chunks_exact(4)
-            .flat_map(|p| [p[2], p[1], p[0], p[3]])
-            .collect();
+        let (bgra, _) = pixels.bgra.as_chunks::<4>();
+        assert!(bgra.iter().any(|p| p[3] > 0));
+        let rgba: Vec<_> = bgra.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
         let path = directory.join(format!("dataset-{}.png", dataset.device_key));
         thread::spawn(move || {
             let mut encoder =

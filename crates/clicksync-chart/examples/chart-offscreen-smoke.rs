@@ -93,7 +93,9 @@ mod smoke {
     }
 
     fn rgba(bgra: &[u8]) -> Vec<u8> {
-        bgra.chunks_exact(4)
+        bgra.as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[2], p[1], p[0], p[3]])
             .collect()
     }
@@ -206,10 +208,9 @@ mod smoke {
             .zip(&reference)
             .filter(|(a, b)| a.abs_diff(**b) > 2)
             .count();
-        let content_pixels = actual.chunks_exact(4).filter(|p| p[3] > 0).count();
-        let premultiplied = actual
-            .chunks_exact(4)
-            .all(|p| p[..3].iter().all(|c| *c <= p[3]));
+        let (channels, _) = actual.as_chunks::<4>();
+        let content_pixels = channels.iter().filter(|p| p[3] > 0).count();
+        let premultiplied = channels.iter().all(|p| p[..3].iter().all(|c| *c <= p[3]));
         let report = json!({
             "name": name, "width": pixels.width, "height": pixels.height,
             "instances": scene.instance_count(), "content_pixels": content_pixels,

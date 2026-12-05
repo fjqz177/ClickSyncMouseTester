@@ -11,17 +11,19 @@ fn worker_path() -> PathBuf {
         return PathBuf::from(path);
     }
     let executable = std::env::current_exe().expect("test executable path");
-    let target = executable
-        .parent()
-        .and_then(|directory| directory.parent())
-        .expect("test target directory");
-    let path = target.join("clicksync-capture.exe");
-    assert!(
-        path.is_file(),
-        "required capture worker is missing: {}; build it with `cargo build -p clicksync-capture --bin clicksync-capture` or point CLICKSYNC_CAPTURE_EXE at it",
-        path.display()
-    );
-    path
+    // Cargo 1.100 moved test executables under target/<profile>/build/<crate>/<hash>/out,
+    // so the worker is found by walking up instead of a fixed number of parents.
+    executable
+        .ancestors()
+        .skip(1)
+        .map(|directory| directory.join("clicksync-capture.exe"))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "required capture worker is missing beside {}; build it with `cargo build -p clicksync-capture --bin clicksync-capture` or point CLICKSYNC_CAPTURE_EXE at it",
+                executable.display()
+            )
+        })
 }
 
 fn wait_until(backend: &Backend, condition: impl Fn(&clicksync_app::backend::AppStatus) -> bool) {

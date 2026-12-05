@@ -245,11 +245,12 @@ mod tests {
             bytes.len(),
             (TEST_TEXTURE_WIDTH * TEST_TEXTURE_HEIGHT * 4) as usize
         );
-        for pixel in bytes.chunks_exact(4) {
+        let (pixels, _) = bytes.as_chunks::<4>();
+        for pixel in pixels {
             assert!(pixel[..3].iter().all(|channel| *channel <= pixel[3]));
         }
-        assert!(bytes.chunks_exact(4).any(|pixel| pixel[3] == 0));
-        assert!(bytes.chunks_exact(4).any(|pixel| pixel[3] == 128));
-        assert!(bytes.chunks_exact(4).any(|pixel| pixel[3] == 255));
+        assert!(pixels.iter().any(|pixel| pixel[3] == 0));
+        assert!(pixels.iter().any(|pixel| pixel[3] == 128));
+        assert!(pixels.iter().any(|pixel| pixel[3] == 255));
     }
 }

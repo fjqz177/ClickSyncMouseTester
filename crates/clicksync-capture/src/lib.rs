@@ -26,7 +26,7 @@ impl CapturePermit {
     pub fn set(&self, allowed: bool) {
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 if old >= u64::MAX - 1 {
                     return (old & 1 != 0).then_some(u64::MAX - 1);
                 }
