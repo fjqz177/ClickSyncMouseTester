@@ -6,6 +6,12 @@ use std::borrow::Cow;
 pub const DISPLAY_FONT: &str = "Space Grotesk";
 pub const CHINESE_FONT: &str = "Microsoft YaHei UI";
 
+/// The version shown in the UI: a release build's product version wins over
+/// the workspace package version so tags and the About label cannot drift.
+pub(crate) fn display_version() -> &'static str {
+    option_env!("CLICKSYNC_DISPLAY_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 const DISPLAY_FONTS: [&[u8]; 3] = [
     include_bytes!("../../../../assets/fonts/SpaceGrotesk/spacegrotesk-regular.ttf"),
     include_bytes!("../../../../assets/fonts/SpaceGrotesk/spacegrotesk-medium.ttf"),

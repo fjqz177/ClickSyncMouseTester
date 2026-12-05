@@ -890,7 +890,7 @@ pub(super) fn menu<T: 'static>(
                                 .text_color(rgb(0x000000)),
                         ),
                 )
-                .child(concat!("BY NUITFANEE v", env!("CARGO_PKG_VERSION"))),
+                .child(format!("BY NUITFANEE v{}", design::display_version())),
         );
     let mut utilities = div().flex().items_center();
     for (index, id, label, selected, action) in [

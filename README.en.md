@@ -113,4 +113,4 @@ Click **Choose key** and press the key you want to test. Adjust mouse and custom
 
 ## License
 
-Licensed under the [MIT License](LICENSE). Third-party dependencies and fonts retain their respective licenses.
+Licensed under the [MIT License](LICENSE). Third-party dependencies, fonts, and brand marks retain their respective licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

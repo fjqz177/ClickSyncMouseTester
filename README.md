@@ -117,4 +117,4 @@ Rust 版本由 `rust-toolchain.toml` 固定。
 
 ## 开源协议
 
-本项目采用 [MIT License](LICENSE)。第三方依赖及字体遵循各自的许可证。
+本项目采用 [MIT License](LICENSE)。第三方依赖、字体与品牌标识的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

@@ -678,7 +678,7 @@ pub(super) fn frame(
                                 .text_color(rgb(palette.muted))
                                 .font_family(design::DISPLAY_FONT)
                                 .text_size(px(11.0))
-                                .child(concat!("BY NUITFANEE v", env!("CARGO_PKG_VERSION"))),
+                                .child(format!("BY NUITFANEE v{}", design::display_version())),
                         )
                         .child(
                             div()

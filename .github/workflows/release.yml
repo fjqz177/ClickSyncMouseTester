@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows x64 release
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: rustup show active-toolchain
+      - run: cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version from tag
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          if ($version -eq "${{ github.ref_name }}") {
+            throw "release tags must start with v"
+          }
+          "CLICKSYNC_PRODUCT_VERSION=$version" >> $env:GITHUB_ENV
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build
+        run: cargo build --release -p clicksync-app --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/clicksync-app.exe dist/
+          Copy-Item README.md README.en.md LICENSE THIRD-PARTY-NOTICES.md dist/
+          $name = "ClickSyncMouseTester-$env:VERSION-windows-x64.zip"
+          Compress-Archive -Path dist/* -DestinationPath $name
+          Get-FileHash $name -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $name" } |
+            Set-Content "$name.sha256"
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ClickSyncMouseTester-${{ env.VERSION }}-windows-x64.zip
+            ClickSyncMouseTester-${{ env.VERSION }}-windows-x64.zip.sha256

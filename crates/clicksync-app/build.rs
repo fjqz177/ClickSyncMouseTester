@@ -7,6 +7,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CLICKSYNC_PRODUCT_VERSION");
     let version =
         env::var("CLICKSYNC_PRODUCT_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into());
+    println!("cargo:rustc-env=CLICKSYNC_DISPLAY_VERSION={version}");
     let components: Vec<u16> = version
         .split('.')
         .map(|part| part.parse().expect("numeric Windows version component"))
