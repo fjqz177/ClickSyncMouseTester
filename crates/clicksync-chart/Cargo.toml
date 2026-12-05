@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 clicksync-core.workspace = true
 serde.workspace = true
-sha2 = "=0.10.9"
+sha2 = "=0.11.3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

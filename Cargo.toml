@@ -23,7 +23,7 @@ clicksync-ipc = { path = "crates/clicksync-ipc" }
 clicksync-capture = { path = "crates/clicksync-capture" }
 clicksync-chart = { path = "crates/clicksync-chart" }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.154"
 png = "=0.18.1"
 windows = "=0.61.3"
 windows-sys = { version = "=0.61.2", default-features = false }

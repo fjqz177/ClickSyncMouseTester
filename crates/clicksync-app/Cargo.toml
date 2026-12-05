@@ -30,7 +30,7 @@ png.workspace = true
 ttf-parser = "=0.25.1"
 
 [target.'cfg(windows)'.build-dependencies]
-embed-resource = "=3.0.11"
+embed-resource = "=3.0.12"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

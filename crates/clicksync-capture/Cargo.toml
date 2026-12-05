@@ -18,7 +18,7 @@ required-features = ["diagnostic-window"]
 [dependencies]
 clicksync-core.workspace = true
 clicksync-ipc.workspace = true
-rtrb = "=0.4.0"
+rtrb = "=0.4.1"
 serde_json.workspace = true
 serde.workspace = true
 windows-sys = { workspace = true, features = [
