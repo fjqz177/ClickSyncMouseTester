@@ -5,6 +5,7 @@ use super::*;
 use crate::chart::{ChartRequest, ChartResult, ViewMode};
 use clicksync_chart::gpu::ResourceLimits;
 mod interaction;
+pub(super) mod limit;
 #[cfg(feature = "ui-restoration-probe")]
 pub(super) mod profile;
 
@@ -52,6 +53,11 @@ pub(super) struct Workspace {
     pub monitors: [Vec<Rc<RefCell<ChartView>>>; 3],
     pub analysis: Option<AnalysisContext>,
     pub latest: Option<Arc<crate::backend::SessionPrefix>>,
+    /// Display-side clock and notices; the session owner still enforces the limit.
+    pub recording: limit::RecordingLimitState,
+    pub limit_warning: bool,
+    pub limit_reached: bool,
+    pub limit_protection: bool,
     pub summary: Option<Arc<crate::product::performance_summary::SummaryFrame>>,
     pub summary_target: Option<crate::product::performance_summary::SummaryRequest>,
     pub monitor_menu: bool,
@@ -1977,12 +1983,21 @@ impl GpuiHost {
             .as_ref()
             .and_then(|status| capture_banner(status, self.locale()));
         let interrupted = capture_status.as_ref().is_some_and(capture_incomplete);
+        // The reached notice waits for the owner's Pause to land, so it never
+        // claims "stopped" while the source is still draining.
+        let reached_settled = capture_status.as_ref().is_some_and(|status| {
+            matches!(
+                status.phase,
+                crate::backend::CapturePhase::Paused | crate::backend::CapturePhase::Stopped
+            )
+        });
         let can_restart = interrupted
             && self
                 .runtime
                 .borrow()
                 .device_catalog
                 .accepts_selection(&self.selected);
+        let recording_status = self.recording_status_text(capture_status.as_ref());
         let state = div()
             .flex()
             .flex_shrink_0()
@@ -2007,6 +2022,14 @@ impl GpuiHost {
                 self.t(S::RECORDING_INTERRUPTED).to_owned()
             } else {
                 self.t(errors::phase(phase)).to_owned()
+            })
+            .when_some(recording_status, |row, text| {
+                row.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(palette.muted))
+                        .child(text),
+                )
             })
             .when(
                 self.workspace
@@ -2218,6 +2241,41 @@ impl GpuiHost {
                         }),
                 )
             })
+            .when(
+                self.workspace.chart_window
+                    && self.workspace.limit_warning
+                    && !self.workspace.limit_reached
+                    && !self.workspace.limit_protection
+                    && !interrupted,
+                |row| {
+                    row.child(limit_notice(
+                        self.t(S::RECORDING_LIMIT_WARNING).to_owned(),
+                        palette.accent,
+                    ))
+                },
+            )
+            .when(
+                self.workspace.chart_window
+                    && self.workspace.limit_reached
+                    && !self.workspace.limit_protection
+                    && !interrupted
+                    && reached_settled,
+                |row| {
+                    row.child(limit_notice(
+                        self.t(S::RECORDING_LIMIT_REACHED).to_owned(),
+                        palette.muted,
+                    ))
+                },
+            )
+            .when(
+                self.workspace.chart_window && self.workspace.limit_protection,
+                |row| {
+                    row.child(limit_notice(
+                        self.t(S::RECORDING_LIMIT_PROTECTION).to_owned(),
+                        palette.accent,
+                    ))
+                },
+            )
             .child(content);
         div()
             .id("live-workspace")
@@ -2230,6 +2288,37 @@ impl GpuiHost {
             .text_size(px(13.0))
             .child(caption)
             .child(body)
+    }
+
+    /// Countdown and sample budget for the chart caption. The owner's pause is
+    /// still what ends the capture; this only reports the same envelope.
+    fn recording_status_text(&self, status: Option<&crate::backend::AppStatus>) -> Option<String> {
+        if !self.workspace.chart_window || !self.workspace.recording.started() {
+            return None;
+        }
+        if self.workspace.limit_reached {
+            // The caption already prints the phase ("stopped"/"draining"), and the
+            // reached notice explains the limit; a second stop label would duplicate it.
+            return None;
+        }
+        let settled = status.is_some_and(|status| {
+            matches!(
+                status.phase,
+                crate::backend::CapturePhase::Stopped | crate::backend::CapturePhase::Empty
+            )
+        });
+        if settled {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        let total = status.map_or(0, |status| status.dataset_records.iter().sum());
+        let limits = self.workspace.recording.limits();
+        Some(S::recording_status(
+            self.locale(),
+            &clock_text(self.workspace.recording.remaining_ms(now)),
+            &compact_count(total),
+            &compact_count(limits.max_total_events),
+        ))
     }
 
     fn workspace_summary_text(&self) -> String {
@@ -2568,6 +2657,34 @@ fn capture_banner(status: &crate::backend::AppStatus, locale: Locale) -> Option<
     Some(format!("{} {}", locale.of(title), message.text(locale)))
 }
 
+fn limit_notice(text: String, color: u32) -> gpui::Div {
+    div()
+        .min_h(px(20.0))
+        .flex()
+        .items_center()
+        .text_size(px(12.0))
+        .line_height(px(18.0))
+        .text_color(rgb(color))
+        .child(text)
+}
+
+/// Remaining time as whole seconds; the limit is enforced by the owner, not here.
+fn clock_text(remaining_ms: u64) -> String {
+    format!(
+        "{:02}:{:02}",
+        remaining_ms / 60_000,
+        remaining_ms / 1_000 % 60
+    )
+}
+
+fn compact_count(count: usize) -> String {
+    if count >= 1_000 {
+        format!("{}k", count / 1_000)
+    } else {
+        count.to_string()
+    }
+}
+
 fn legend(label: &'static str, color: u32, palette: design::Palette) -> gpui::Div {
     div()
         .flex()
@@ -2826,6 +2943,11 @@ mod capture_banner_tests {
         assert!(retained.interaction.is_none() && retained.detail_editors.is_empty());
         assert!(retained.targets.iter().all(Option::is_none));
         assert!(retained.monitors.iter().all(Vec::is_empty));
+        assert!(!retained.limit_warning && !retained.limit_reached && !retained.limit_protection);
+        assert_eq!(
+            retained.recording.limits(),
+            clicksync_core::RecordingLimits::LIVE
+        );
         assert_eq!(retained.detail, Some(5));
         let analysis = retained.analysis.as_ref().unwrap();
         assert!(Arc::ptr_eq(&analysis.input, &input));
@@ -2906,5 +3028,17 @@ mod capture_banner_tests {
         status.complete = true;
         status.phase = crate::backend::CapturePhase::Empty;
         assert!(capture_banner(&status, Locale::Zh).is_none());
+    }
+
+    #[test]
+    fn limit_countdown_formats_whole_seconds_and_compact_counts() {
+        assert_eq!(clock_text(0), "00:00");
+        assert_eq!(clock_text(42_000), "00:42");
+        assert_eq!(clock_text(59_999), "00:59");
+        assert_eq!(clock_text(60_000), "01:00");
+        assert_eq!(compact_count(0), "0");
+        assert_eq!(compact_count(999), "999");
+        assert_eq!(compact_count(182_000), "182k");
+        assert_eq!(compact_count(500_000), "500k");
     }
 }

@@ -15,6 +15,6 @@ pub use model::{
     SessionMetadata, SessionSegment,
 };
 pub use session::{
-    AppendOutcome, MemoryLayout, Session, SessionConfig, SessionError, SessionSnapshot,
-    SessionStatus,
+    AppendOutcome, MemoryLayout, RecordingLimits, Session, SessionConfig, SessionError,
+    SessionSnapshot, SessionStatus,
 };

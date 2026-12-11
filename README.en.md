@@ -90,6 +90,9 @@ The Rust toolchain is pinned in `rust-toolchain.toml`.
 2. Click the empty trajectory canvas or press `S` to start recording. Press `S` to pause or resume; use the toolbar to end or reset.
 3. Drag to pan and scroll to zoom. Use **Explore metrics** for detailed charts and selected-range statistics, and **Import & export** to save full JSON recordings or add comparison data.
 
+One recording is capped at **60 s of effective recording time** or **500k events across both mice**, whichever comes first; paused time does not count.
+When the limit is reached the charts finish the recording and keep the captured data, ready to export or restart. Report-rate testing, sensitivity matching, and angle calibration keep their long-standing envelopes.
+
 ### Report Rate Testing
 
 Select a mouse, click **Start test**, and keep moving it while watching the readout and history.

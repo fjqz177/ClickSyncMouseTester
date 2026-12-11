@@ -419,6 +419,7 @@ impl GpuiHost {
             self.receiver,
             "discover",
             clicksync_core::protocol::ControlCommand::RescanDevices,
+            clicksync_core::RecordingLimits::LIVE,
         ) {
             self.control_error = Some(Issue::Diagnostic(error));
         }

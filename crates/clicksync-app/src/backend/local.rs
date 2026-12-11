@@ -212,8 +212,13 @@ pub(super) fn ingest_local(
         received_records: 0,
         capture_evidence: CaptureEvidence::complete(),
         seal: None,
+        seal_started: None,
         retired_snapshots: Vec::with_capacity(MAX_RETIRED_SNAPSHOTS),
         limit_pause_requested: false,
+        next_limits: None,
+        active_limits: RecordingLimits::LIVE,
+        active_since: None,
+        active_elapsed: Duration::ZERO,
     };
     let shared = reader.shared();
     let mut batch = Vec::with_capacity(MAX_BATCH_RECORDS);
@@ -274,13 +279,13 @@ pub(super) fn ingest_local(
                         // unselected observation must not hold sealing open forever.
                         shared.motion.revoke_unselected();
                     }
-                    IngestMessage::Prepare(reply)
+                    IngestMessage::Prepare { limits, reply }
                         if owner.seal.is_some()
                             || !batch.is_empty()
                             || armed_motion.is_some()
                             || motion_seal.is_some() =>
                     {
-                        preparation = Some(reply);
+                        preparation = Some((limits, reply));
                     }
                     IngestMessage::Rejected(error) => {
                         // The serial driver queues cancellation before any next Prepare.
@@ -309,6 +314,13 @@ pub(super) fn ingest_local(
                 }
                 worked = true;
             }
+            owner.expire_seal(
+                &state,
+                &publication.first,
+                !batch.is_empty() || retry_at.is_some(),
+            )?;
+            // Check limits even while an append/publication retry is backing off.
+            owner.enforce_limits(&state, &requests);
             if retry_at.is_some_and(|deadline| Instant::now() < deadline) {
                 return Ok(());
             }
@@ -364,32 +376,15 @@ pub(super) fn ingest_local(
                 && batch.is_empty()
                 && armed_motion.is_none()
                 && motion_seal.is_none()
-                && let Some(reply) = preparation.take()
+                && let Some((limits, reply)) = preparation.take()
             {
                 owner.handle(
-                    IngestMessage::Prepare(reply),
+                    IngestMessage::Prepare { limits, reply },
                     &state,
                     &publication.first,
                     &delay,
                 )?;
                 worked = true;
-            }
-            let can_pause = {
-                let status = state.lock().expect("application status lock");
-                status.phase == CapturePhase::Collecting && !status.command_pending
-            };
-            if can_pause
-                && owner.all_at_limit()
-                && !owner.limit_pause_requested
-                && requests
-                    .try_send(DriverRequest::Command {
-                        command: ControlCommand::Pause,
-                        permit: 0,
-                        reply: None,
-                    })
-                    .is_ok()
-            {
-                owner.limit_pause_requested = true;
             }
             Ok(())
         })();
@@ -513,10 +508,13 @@ fn settle_motion_owner(
             }
             Some(_) => {
                 owner.prepared = false;
+                // An unselected observation never reaches a Start ACK.
+                owner.next_limits = None;
                 settled = true;
             }
             None if !shared.motion.is_current(motion.id) => {
                 owner.prepared = false;
+                owner.next_limits = None;
                 settled = true;
             }
             None => {}

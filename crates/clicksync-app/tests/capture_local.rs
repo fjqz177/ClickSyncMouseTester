@@ -1,5 +1,6 @@
 use clicksync_app::backend::{AppStatus, Backend, CapturePhase};
-use clicksync_core::protocol::{CaptureSource, ControlCommand};
+use clicksync_core::RecordingLimits;
+use clicksync_core::protocol::{CaptureAck, CaptureSource, ControlCommand};
 use std::{
     thread,
     time::{Duration, Instant},
@@ -31,6 +32,24 @@ fn start(generation: u64, keys: &[u32], count: u64, rate: u32) -> ControlCommand
         },
     }
 }
+
+fn execute_tracked(
+    backend: &Backend,
+    command: ControlCommand,
+    limits: RecordingLimits,
+) -> Result<CaptureAck, String> {
+    let receiver = backend.enqueue_tracked(command, limits)?;
+    receiver
+        .recv_timeout(DEADLINE)
+        .map_err(|error| error.to_string())?
+}
+
+const AGGREGATE_LIMITS: RecordingLimits = RecordingLimits {
+    max_total_events: 8,
+    max_events_per_device: 12,
+    warning_events_per_device: 4,
+    max_active_ms: 0,
+};
 
 #[test]
 fn repeated_activation_cannot_split_records_that_are_still_in_flight() {
@@ -241,4 +260,75 @@ fn one_hundred_control_cycles_and_shutdown_keep_a_sealed_prefix() {
     assert_eq!(prefix.phase, CapturePhase::Stopped);
     assert_eq!(prefix.datasets.len(), 2);
     assert_eq!(prefix.datasets[0].1.segments().len(), 101);
+}
+
+#[test]
+fn aggregate_limit_pauses_the_product_path_without_a_retention_drop() {
+    let mut backend = Backend::spawn_in_process(true).unwrap();
+    execute_tracked(&backend, start(1, &[1], 10, 8000), AGGREGATE_LIMITS).unwrap();
+    wait(&backend, |s| {
+        s.limit_reached && s.phase == CapturePhase::Paused
+    });
+    let paused = backend.state();
+    assert!(paused.dataset_records.iter().sum::<usize>() >= 8);
+    assert!(paused.dataset_records[0] <= 10);
+    assert_eq!(paused.ignored_after_limit, 0);
+    assert!(paused.complete);
+    assert!(!paused.retention_limit_reached);
+
+    execute_tracked(&backend, ControlCommand::Stop, AGGREGATE_LIMITS).unwrap();
+    wait(&backend, |s| s.phase == CapturePhase::Stopped);
+    let prefix = backend.capture_prefix(DEADLINE).unwrap();
+    assert!(prefix.complete);
+    assert_eq!(
+        prefix.datasets[0].1.event_count(),
+        paused.dataset_records[0]
+    );
+    backend.shutdown().unwrap();
+}
+
+#[test]
+fn per_device_protection_is_reported_separately_from_the_product_limit() {
+    let mut backend = Backend::spawn_in_process(true).unwrap();
+    let limits = RecordingLimits {
+        max_total_events: 32,
+        max_events_per_device: 8,
+        warning_events_per_device: 4,
+        max_active_ms: 0,
+    };
+    execute_tracked(&backend, start(1, &[1], 10, 8000), limits).unwrap();
+    wait(&backend, |s| {
+        s.ignored_after_limit > 0 && s.phase == CapturePhase::Paused
+    });
+    let paused = backend.state();
+    assert!(!paused.limit_reached);
+    assert!(paused.retention_limit_reached);
+    assert!(!paused.complete);
+    backend.shutdown().unwrap();
+}
+
+#[test]
+fn reaching_the_limit_again_after_reset_issues_a_second_pause() {
+    let mut backend = Backend::spawn_in_process(true).unwrap();
+    execute_tracked(&backend, start(1, &[1], 10, 8000), AGGREGATE_LIMITS).unwrap();
+    wait(&backend, |s| {
+        s.limit_reached && s.phase == CapturePhase::Paused
+    });
+    execute_tracked(&backend, ControlCommand::Stop, AGGREGATE_LIMITS).unwrap();
+    wait(&backend, |s| s.phase == CapturePhase::Stopped);
+    execute_tracked(
+        &backend,
+        ControlCommand::Reset { generation: 2 },
+        AGGREGATE_LIMITS,
+    )
+    .unwrap();
+    wait(&backend, |s| s.phase == CapturePhase::Empty);
+    assert!(!backend.state().limit_reached);
+
+    execute_tracked(&backend, start(3, &[1], 10, 8000), AGGREGATE_LIMITS).unwrap();
+    wait(&backend, |s| {
+        s.limit_reached && s.phase == CapturePhase::Paused
+    });
+    assert!(backend.state().dataset_records.iter().sum::<usize>() >= 8);
+    backend.shutdown().unwrap();
 }

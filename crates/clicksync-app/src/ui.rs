@@ -510,6 +510,26 @@ impl GpuiHost {
             changed = true;
         }
         if let Some((action, answer)) = events.control.take() {
+            let now = std::time::Instant::now();
+            if self.page == Page::Performance {
+                match (&answer, action) {
+                    (Ok(_), "start") => self.workspace.recording.start(now),
+                    (Ok(_), "resume") => self.workspace.recording.resume(now),
+                    (Ok(_), "pause") => self.workspace.recording.pause(now),
+                    (Ok(_), "stop") => self
+                        .workspace
+                        .recording
+                        .finish(now, self.workspace.limit_reached),
+                    (Ok(_), "reset") => self.workspace.recording.clear(),
+                    (Err(_), "start" | "resume") => self.workspace.recording.pause(now),
+                    _ => {}
+                }
+            }
+            if answer.is_ok() && matches!(action, "start" | "reset") {
+                self.workspace.limit_warning = false;
+                self.workspace.limit_reached = false;
+                self.workspace.limit_protection = false;
+            }
             if let Ok(ack) = &answer {
                 acknowledge_capture_generation(&mut self.page_generation, action, ack);
             }
@@ -579,6 +599,9 @@ impl GpuiHost {
         if let Some(status) = status {
             let current = status.generation >= self.page_generation;
             changed |= update_backend_error(&mut self.backend_error, &status, self.page_generation);
+            if current {
+                changed |= self.tick_recording_limit(&status);
+            }
             let catalog_changed = self
                 .runtime
                 .borrow_mut()
@@ -776,6 +799,57 @@ impl GpuiHost {
         changed
     }
 
+    /// Mirrors the owner's limit pause into the display clock and closes the
+    /// capture once. The owner, not this clock, decides that the limit is hit.
+    fn tick_recording_limit(&mut self, status: &crate::backend::AppStatus) -> bool {
+        use crate::backend::CapturePhase;
+        if self.page != Page::Performance || !self.workspace.chart_window {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let total = status.dataset_records.iter().sum::<usize>();
+        let mut changed = false;
+        if status.limit_reached {
+            self.workspace.recording.pause(now);
+            if !self.workspace.limit_reached {
+                self.workspace.limit_reached = true;
+                changed = true;
+            }
+            // Wait for the owner's own Pause to be applied before closing the capture;
+            // a rejected admission is not retried because the reached notice stays valid.
+            if !self.workspace.recording.stop_issued()
+                && self.runtime.borrow().pending_action().is_none()
+                && status.phase == CapturePhase::Paused
+            {
+                self.workspace.recording.mark_stop_issued();
+                let _ = self.capture_command("stop");
+                changed = true;
+            }
+        } else {
+            if status.phase != CapturePhase::Collecting {
+                self.workspace.recording.pause(now);
+            }
+            if !self.workspace.limit_warning && self.workspace.recording.warning_due(now, total) {
+                self.workspace.recording.mark_warning();
+                self.workspace.limit_warning = true;
+                changed = true;
+            }
+        }
+        if status.ignored_after_limit > 0 && !self.workspace.limit_protection {
+            self.workspace.limit_protection = true;
+            changed = true;
+        }
+        if matches!(
+            status.phase,
+            CapturePhase::Collecting | CapturePhase::Draining
+        ) && !self.workspace.limit_reached
+        {
+            // The caption countdown is time-driven, not data-driven.
+            changed = true;
+        }
+        changed
+    }
+
     fn accept_business_frame(&mut self, frame: Arc<crate::product::AnalysisFrame>) -> bool {
         if frame.reset != self.domain_reset
             || frame.sensitivity_reset != self.sensitivity_reset
@@ -805,6 +879,11 @@ impl GpuiHost {
         }
         self.domain_frame = Some(frame);
         true
+    }
+
+    /// The limit profile follows the page: only the chart window is short-lived.
+    fn recording_limits(&self) -> clicksync_core::RecordingLimits {
+        recording_limits_for(self.page, self.workspace.chart_window)
     }
 
     /// Returns false when no command was admitted, so callers that advance a
@@ -864,6 +943,17 @@ impl GpuiHost {
             return false;
         }
         let status = backend.state();
+        if action == "resume"
+            && self.page == Page::Performance
+            && self.workspace.chart_window
+            && recording_limit_blocks_resume(
+                self.workspace.limit_reached,
+                status.dataset_records.iter().sum::<usize>(),
+            )
+        {
+            // The reached notice already explains why; a Resume cannot extend this capture.
+            return false;
+        }
         if pending {
             self.lock.release();
             let command = if action == "pause" {
@@ -938,9 +1028,12 @@ impl GpuiHost {
             backend.set_capture_permitted(true);
         }
         drop(services);
-        let enqueued = runtime
-            .borrow_mut()
-            .enqueue_control(self.receiver, action, command);
+        let enqueued = runtime.borrow_mut().enqueue_control(
+            self.receiver,
+            action,
+            command,
+            self.recording_limits(),
+        );
         let queued = match enqueued {
             Ok(()) => {
                 if self.page == Page::Polling {
@@ -1626,6 +1719,22 @@ fn capture_incomplete(status: &crate::backend::AppStatus) -> bool {
         || status.ignored_after_limit > 0
 }
 
+/// Reporting-rate and motion captures keep the long envelope; only the chart
+/// window that cannot render a long recording gets the short product limit.
+fn recording_limits_for(page: Page, chart_window: bool) -> clicksync_core::RecordingLimits {
+    if page == Page::Performance && chart_window {
+        clicksync_core::RecordingLimits::CHART
+    } else {
+        clicksync_core::RecordingLimits::LIVE
+    }
+}
+
+/// Resuming a limited capture would let it run past an envelope the charts were
+/// sized for; a fresh Start is the only way forward.
+fn recording_limit_blocks_resume(reached: bool, events: usize) -> bool {
+    reached || events >= clicksync_core::RecordingLimits::CHART.max_total_events
+}
+
 /// The fault decides the prose; only otherwise-unclassified text stays a raw
 /// diagnostic, so a backend wording change can never break localization.
 fn capture_status_error(status: &crate::backend::AppStatus) -> Option<Issue> {
@@ -1950,5 +2059,63 @@ mod capture_error_tests {
             .as_deref(),
             Some(Locale::Zh.of(crate::i18n::strings::errors::CAPTURE_FAILED))
         );
+    }
+
+    #[test]
+    fn a_reached_recording_limit_is_not_a_capture_fault() {
+        let reached = AppStatus {
+            phase: CapturePhase::Stopped,
+            complete: true,
+            limit_reached: true,
+            ..Default::default()
+        };
+        assert!(!capture_incomplete(&reached));
+        assert!(capture_status_error(&reached).is_none());
+
+        let protection = AppStatus {
+            phase: CapturePhase::Paused,
+            complete: false,
+            ignored_after_limit: 3,
+            ..Default::default()
+        };
+        assert!(capture_incomplete(&protection));
+        assert_eq!(
+            capture_status_error(&protection),
+            Some(Issue::Prose(crate::i18n::strings::errors::INCOMPLETE))
+        );
+    }
+}
+
+#[cfg(test)]
+mod recording_limit_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_chart_window_uses_the_short_recording_profile() {
+        use clicksync_core::RecordingLimits;
+        assert_eq!(
+            recording_limits_for(Page::Performance, true),
+            RecordingLimits::CHART
+        );
+        assert_eq!(
+            recording_limits_for(Page::Performance, false),
+            RecordingLimits::LIVE
+        );
+        assert_eq!(
+            recording_limits_for(Page::Polling, false),
+            RecordingLimits::LIVE
+        );
+        assert_eq!(
+            recording_limits_for(Page::Sensitivity, true),
+            RecordingLimits::LIVE
+        );
+    }
+
+    #[test]
+    fn resume_is_blocked_exactly_at_the_aggregate_boundary() {
+        assert!(!recording_limit_blocks_resume(false, 0));
+        assert!(!recording_limit_blocks_resume(false, 499_999));
+        assert!(recording_limit_blocks_resume(false, 500_000));
+        assert!(recording_limit_blocks_resume(true, 0));
     }
 }

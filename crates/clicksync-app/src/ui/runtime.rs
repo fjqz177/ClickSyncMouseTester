@@ -2,6 +2,7 @@
 use super::*;
 use crate::backend::{AppStatus, Backend};
 use clicksync_core::protocol::{CaptureAck, ControlCommand, ControlInputBatch};
+use clicksync_core::session::RecordingLimits;
 use std::{
     cell::Cell,
     future::Future,
@@ -274,6 +275,7 @@ impl AppRuntime {
         receiver: ReceiverId,
         action: &'static str,
         command: ControlCommand,
+        limits: RecordingLimits,
     ) -> Result<(), String> {
         if self.closed || self.current_receiver != Some(receiver) {
             return Err("capture receiver expired".into());
@@ -282,7 +284,7 @@ impl AppRuntime {
             return Err("capture control busy".into());
         }
         let backend = self.backend.as_ref().ok_or("capture backend unavailable")?;
-        let reply = backend.enqueue_tracked(command)?;
+        let reply = backend.enqueue_tracked(command, limits)?;
         self.pending_control = Some(PendingControl {
             action,
             receiver,
@@ -425,9 +427,12 @@ impl AppRuntime {
                 .backend
                 .as_ref()
                 .map_or(1, |backend| backend.state().generation + 1);
-            if let Err(error) =
-                self.enqueue_control(current, "reset", ControlCommand::Reset { generation })
-                && live
+            if let Err(error) = self.enqueue_control(
+                current,
+                "reset",
+                ControlCommand::Reset { generation },
+                RecordingLimits::LIVE,
+            ) && live
             {
                 events.control = Some(("reset", Err(error)));
             }

@@ -78,7 +78,12 @@ pub(super) fn drive_motion(
         if request.capture_generation.is_some() {
             let (sender, receiver) = mpsc::sync_channel(1);
             ingestion
-                .send(IngestMessage::Prepare(sender))
+                // Motion capture starts a session through the same Start acknowledgment,
+                // so it must present the long profile rather than inherit the chart limit.
+                .send(IngestMessage::Prepare {
+                    limits: RecordingLimits::LIVE,
+                    reply: sender,
+                })
                 .map_err(|error| error.to_string())?;
             runtime.shared().wake.notify();
             receiver

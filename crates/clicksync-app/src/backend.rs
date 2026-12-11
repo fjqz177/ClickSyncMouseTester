@@ -4,6 +4,9 @@ mod local;
 #[path = "backend/local_tests.rs"]
 mod local_tests;
 mod motion;
+#[cfg(test)]
+#[path = "backend/owner_limit_tests.rs"]
+mod owner_limit_tests;
 use motion::drive_motion;
 
 #[cfg(feature = "ui-restoration-probe")]
@@ -14,7 +17,9 @@ use clicksync_core::protocol::{
     MAX_FRAME_PAYLOAD_BYTES, WIRE_RECORD_BYTES,
 };
 use clicksync_core::session::{CaptureEvidence, CaptureIntegrity};
-use clicksync_core::{AppendOutcome, Session, SessionConfig, SessionSnapshot, SharedByteBudget};
+use clicksync_core::{
+    AppendOutcome, RecordingLimits, Session, SessionConfig, SessionSnapshot, SharedByteBudget,
+};
 use clicksync_ipc::Pipe;
 use serde::Serialize;
 use std::io;
@@ -28,6 +33,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const TRANSPORT_MANAGED_RESERVATION_BYTES: usize =
     4 * 1024 * 1024 + CAPTURE_METADATA_RESERVATION_BYTES;
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
+/// A stopped source must deliver its accepted prefix within this window.
+const SEAL_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_QUEUE_CAPACITY: usize = 8;
 const INGESTION_QUEUE_CAPACITY: usize = 16;
 const MAX_RETIRED_SNAPSHOTS: usize = 8;
@@ -63,6 +70,8 @@ pub struct AppStatus {
     pub dataset_records: Vec<usize>,
     pub retention_warning: bool,
     pub retention_limit_reached: bool,
+    /// The owner paused this capture because it reached its product limit.
+    pub limit_reached: bool,
     pub ignored_after_limit: u64,
     pub captured: u64,
     pub sent: u64,
@@ -145,6 +154,7 @@ enum DriverRequest {
         command: ControlCommand,
         permit: u64,
         reply: Option<mpsc::SyncSender<Result<CaptureAck, String>>>,
+        limits: RecordingLimits,
     },
 }
 
@@ -156,7 +166,10 @@ enum IngestMessage {
         id: u64,
         ack: CaptureAck,
     },
-    Prepare(mpsc::SyncSender<()>),
+    Prepare {
+        limits: RecordingLimits,
+        reply: mpsc::SyncSender<()>,
+    },
     Ack(CaptureAck),
     Reset(CaptureAck),
     Batch {
@@ -413,12 +426,14 @@ impl Backend {
                 permit: self.capture_ticket(),
                 command,
                 reply: None,
+                limits: RecordingLimits::LIVE,
             })
             .map_err(|error| format!("control queue unavailable: {error}"))
     }
     pub fn enqueue_tracked(
         &self,
         command: ControlCommand,
+        limits: RecordingLimits,
     ) -> Result<mpsc::Receiver<Result<CaptureAck, String>>, String> {
         let (sender, receiver) = mpsc::sync_channel(1);
         self.requests
@@ -426,6 +441,7 @@ impl Backend {
                 permit: self.capture_ticket(),
                 command,
                 reply: Some(sender),
+                limits,
             })
             .map_err(|error| format!("control queue unavailable: {error}"))?;
         Ok(receiver)
@@ -443,6 +459,8 @@ impl Backend {
                 permit: self.capture_ticket(),
                 command,
                 reply: Some(sender),
+                // Test and example callers keep the historical long envelope.
+                limits: RecordingLimits::LIVE,
             })
             .map_err(|error| error.to_string())?;
         let ack = receiver
@@ -689,6 +707,7 @@ fn drive_controls(
                 permit: 0,
                 command: ControlCommand::Discover,
                 reply: None,
+                limits: RecordingLimits::LIVE,
             },
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
@@ -706,6 +725,7 @@ fn drive_controls(
                     command: ControlCommand::Stop,
                     permit: 0,
                     reply: None,
+                    limits: RecordingLimits::LIVE,
                 }
             }
             other => other,
@@ -740,6 +760,7 @@ fn drive_controls(
             command,
             permit,
             reply,
+            limits,
         } = request
         else {
             unreachable!()
@@ -754,7 +775,17 @@ fn drive_controls(
         );
         if needs_prepare {
             let (sender, receiver) = mpsc::sync_channel(1);
-            let prepared = ingestion.send(IngestMessage::Prepare(sender));
+            // A resume reuses the configured session, so its preparation carries no
+            // profile of its own; motion capture starts a session and needs the long one.
+            let prepare_limits = if matches!(command, ControlCommand::Start { .. }) {
+                limits
+            } else {
+                RecordingLimits::LIVE
+            };
+            let prepared = ingestion.send(IngestMessage::Prepare {
+                limits: prepare_limits,
+                reply: sender,
+            });
             transport.wake();
             if prepared.is_err() || receiver.recv_timeout(IO_TIMEOUT).is_err() {
                 let error = "session owner did not prepare within the command deadline".to_string();
@@ -1063,8 +1094,36 @@ struct SessionOwner {
     received_records: u64,
     capture_evidence: CaptureEvidence,
     seal: Option<CaptureAck>,
+    seal_started: Option<Instant>,
     retired_snapshots: Vec<Arc<SessionSnapshot>>,
     limit_pause_requested: bool,
+    /// Prepared by the control driver before Start; consumed by its acknowledgment.
+    next_limits: Option<RecordingLimits>,
+    active_limits: RecordingLimits,
+    active_since: Option<Instant>,
+    active_elapsed: Duration,
+}
+
+#[cfg(test)]
+fn test_owner() -> SessionOwner {
+    SessionOwner {
+        sessions: Vec::new(),
+        budget: SharedByteBudget::new(SessionConfig::default().managed_memory_budget_bytes),
+        generation: 0,
+        prepared: false,
+        deferred: Vec::new(),
+        received_sequence: 0,
+        received_records: 0,
+        capture_evidence: CaptureEvidence::complete(),
+        seal: None,
+        seal_started: None,
+        retired_snapshots: Vec::new(),
+        limit_pause_requested: false,
+        next_limits: None,
+        active_limits: RecordingLimits::LIVE,
+        active_since: None,
+        active_elapsed: Duration::ZERO,
+    }
 }
 
 fn ingest_loop(
@@ -1096,29 +1155,21 @@ fn ingest_loop(
         received_records: 0,
         capture_evidence: CaptureEvidence::complete(),
         seal: None,
+        seal_started: None,
         retired_snapshots: Vec::with_capacity(MAX_RETIRED_SNAPSHOTS),
         limit_pause_requested: false,
+        next_limits: None,
+        active_limits: RecordingLimits::LIVE,
+        active_since: None,
+        active_elapsed: Duration::ZERO,
     };
     let mut last_published = Instant::now();
     let mut last_prefix = Instant::now();
     while !cancelled.load(Ordering::Acquire) {
-        let can_pause_limit = {
-            let status = state.lock().expect("application status lock");
-            status.phase == CapturePhase::Collecting && !status.command_pending
-        };
-        if can_pause_limit
-            && owner.all_at_limit()
-            && !owner.limit_pause_requested
-            && requests
-                .try_send(DriverRequest::Command {
-                    permit: 0,
-                    command: ControlCommand::Pause,
-                    reply: None,
-                })
-                .is_ok()
-        {
-            owner.limit_pause_requested = true;
+        if let Err(error) = owner.expire_seal(&state, &latest_snapshot, false) {
+            owner.fault(&state, error);
         }
+        owner.enforce_limits(&state, &requests);
         owner
             .retired_snapshots
             .retain(|snapshot| Arc::strong_count(snapshot) > 1);
@@ -1131,6 +1182,9 @@ fn ingest_loop(
         let message = match next {
             Ok(message) => message,
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Err(error) = owner.try_seal(&state, &latest_snapshot) {
+                    owner.fault(&state, error);
+                }
                 if last_published.elapsed() >= Duration::from_millis(50) {
                     owner.publish_summary(&state);
                     last_published = Instant::now();
@@ -1151,6 +1205,7 @@ fn ingest_loop(
                     permit: 0,
                     command: ControlCommand::Stop,
                     reply: None,
+                    limits: RecordingLimits::LIVE,
                 });
                 break;
             }
@@ -1164,6 +1219,7 @@ fn ingest_loop(
                 permit: 0,
                 command: ControlCommand::Stop,
                 reply: None,
+                limits: RecordingLimits::LIVE,
             });
         }
         if !owner.prepared && !owner.deferred.is_empty() {
@@ -1178,6 +1234,7 @@ fn ingest_loop(
                         permit: 0,
                         command: ControlCommand::Stop,
                         reply: None,
+                        limits: RecordingLimits::LIVE,
                     });
                     break;
                 }
@@ -1302,8 +1359,11 @@ impl SessionOwner {
             IngestMessage::MotionArmed { .. } => {
                 return Err("business motion cannot enter the external pipe owner".into());
             }
-            IngestMessage::Prepare(reply) => {
-                self.prepared = reply.send(()).is_ok();
+            IngestMessage::Prepare { limits, reply } => {
+                // A failed reply means the driver already gave up on this command;
+                // a later Start must not consume the abandoned profile.
+                self.next_limits = reply.send(()).ok().map(|()| limits);
+                self.prepared = self.next_limits.is_some();
             }
             IngestMessage::Ack(ack) => self.handle_ack(ack, state, latest_snapshot)?,
             IngestMessage::Reset(ack) => {
@@ -1313,7 +1373,11 @@ impl SessionOwner {
                 self.received_records = 0;
                 self.capture_evidence = CaptureEvidence::complete();
                 self.seal = None;
+                self.seal_started = None;
                 self.limit_pause_requested = false;
+                self.next_limits = None;
+                self.active_since = None;
+                self.active_elapsed = Duration::ZERO;
                 for (_, session) in &mut self.sessions {
                     session.reset().map_err(|error| error.to_string())?;
                 }
@@ -1325,6 +1389,7 @@ impl SessionOwner {
                 status.capture_fault = None;
                 status.complete = true;
                 status.overflow = 0;
+                status.limit_reached = false;
             }
             IngestMessage::Batch {
                 generation,
@@ -1391,6 +1456,7 @@ impl SessionOwner {
             IngestMessage::Inspect(_) => unreachable!("local owner inspection on pipe owner"),
             IngestMessage::Rejected(error) => {
                 self.prepared = false;
+                self.next_limits = None;
                 let mut status = state.lock().expect("application status lock");
                 status.selected_device_keys = self.sessions.iter().map(|(key, _)| *key).collect();
                 if status.phase != CapturePhase::Faulted {
@@ -1399,6 +1465,7 @@ impl SessionOwner {
             }
             IngestMessage::Error(error) => {
                 self.prepared = false;
+                self.next_limits = None;
                 self.fault(state, error);
                 for (_, session) in &mut self.sessions {
                     session.pause();
@@ -1500,20 +1567,39 @@ impl SessionOwner {
                         .collect::<Vec<_>>()
                         == selected
                 {
+                    // A continuation is a new command; a stale profile must not survive it.
+                    let limits = self.next_limits.take().ok_or(
+                        "start continuation arrived without a prepared recording limit profile",
+                    )?;
+                    if limits != self.active_limits {
+                        return Err(
+                            "start continuation changed the prepared recording limit profile"
+                                .into(),
+                        );
+                    }
                     let dual = self.sessions.len() == 2;
                     for (_, session) in &mut self.sessions {
                         session
                             .begin_collecting(ack.ticks, false, dual)
                             .map_err(|error| error.to_string())?;
                     }
+                    self.next_limits = None;
                     self.prepared = false;
+                    self.limit_pause_requested = false;
                     self.capture_evidence.queued = None;
                     self.capture_evidence.cutoff = None;
                     self.seal = None;
-                    self.limit_pause_requested = false;
+                    self.seal_started = None;
+                    self.active_since = Some(Instant::now());
                     state.lock().expect("application status lock").phase = CapturePhase::Collecting;
                     return Ok(());
                 }
+                // Any Start is preceded by its own Prepare, except motion initialization,
+                // which retries this same acknowledgment while a budget/reader limit
+                // blocks it; keep the profile until that retry can succeed.
+                let limits = self
+                    .next_limits
+                    .ok_or("start acknowledgment arrived without a prepared limit profile")?;
                 let mut sessions = Vec::with_capacity(2);
                 for key in &selected {
                     let metadata = ack
@@ -1522,10 +1608,7 @@ impl SessionOwner {
                         .find(|device| device.key == *key)
                         .map(|device| device.metadata.clone())
                         .ok_or("selected device is not in the capture acknowledgment")?;
-                    let config = SessionConfig {
-                        timestamp_frequency: ack.timestamp_frequency,
-                        ..SessionConfig::default()
-                    };
+                    let config = SessionConfig::for_limits(limits, ack.timestamp_frequency);
                     let mut session = Session::new(config, Arc::clone(&self.budget), metadata)
                         .map_err(|error| error.to_string())?;
                     session
@@ -1534,13 +1617,18 @@ impl SessionOwner {
                     sessions.push((*key, session));
                 }
                 self.sessions = sessions;
+                self.next_limits = None;
                 self.generation = ack.generation;
                 self.received_sequence = 0;
                 self.received_records = 0;
                 self.capture_evidence = CaptureEvidence::complete();
                 self.prepared = false;
                 self.seal = None;
+                self.seal_started = None;
                 self.limit_pause_requested = false;
+                self.active_limits = limits;
+                self.active_since = Some(Instant::now());
+                self.active_elapsed = Duration::ZERO;
                 self.retire_latest(latest_snapshot)?;
                 let mut status = state.lock().expect("application status lock");
                 status.phase = CapturePhase::Collecting;
@@ -1548,11 +1636,14 @@ impl SessionOwner {
                 status.complete = true;
                 status.error = None;
                 status.capture_fault = None;
+                status.limit_reached = false;
             }
             CommandTag::Resume => {
                 if ack.generation != self.generation {
                     return Err("resume acknowledgment belongs to another generation".into());
                 }
+                // Resume reuses the configured session; its preparation is only a drain barrier.
+                self.next_limits = None;
                 let dual = self.sessions.len() == 2;
                 for (_, session) in &mut self.sessions {
                     session
@@ -1563,12 +1654,17 @@ impl SessionOwner {
                 self.capture_evidence.queued = None;
                 self.capture_evidence.cutoff = None;
                 self.seal = None;
+                self.seal_started = None;
                 self.limit_pause_requested = false;
+                self.active_since = Some(Instant::now());
                 state.lock().expect("application status lock").phase = CapturePhase::Collecting;
             }
             CommandTag::Pause | CommandTag::Stop | CommandTag::Shutdown => {
                 if ack.generation != self.generation {
                     return Err("stop acknowledgment belongs to another generation".into());
+                }
+                if let Some(since) = self.active_since.take() {
+                    self.active_elapsed = self.active_elapsed.saturating_add(since.elapsed());
                 }
                 let mut status = state.lock().expect("application status lock");
                 if status.phase != CapturePhase::Faulted {
@@ -1583,6 +1679,7 @@ impl SessionOwner {
                 }
                 self.sync_capture_evidence();
                 self.seal = Some(ack);
+                self.seal_started = Some(Instant::now());
                 self.try_seal(state, latest_snapshot)?;
             }
             CommandTag::Reset => {
@@ -1651,6 +1748,7 @@ impl SessionOwner {
             self.publish_snapshot(latest_snapshot)?;
         }
         self.seal = None;
+        self.seal_started = None;
         let mut status = state.lock().expect("application status lock");
         if status.phase != CapturePhase::Faulted {
             status.phase = phase;
@@ -1697,6 +1795,111 @@ impl SessionOwner {
                 .sessions
                 .iter()
                 .all(|(_, session)| session.event_count() >= session.config().max_session_events)
+    }
+
+    fn total_at_limit(&self, limits: RecordingLimits) -> bool {
+        !self.sessions.is_empty()
+            && self
+                .sessions
+                .iter()
+                .map(|(_, session)| session.event_count())
+                .sum::<usize>()
+                >= limits.max_total_events
+    }
+
+    fn active_time_at_limit(&self, limits: RecordingLimits, now: Instant) -> bool {
+        limits.max_active_ms > 0
+            && self.active_elapsed.saturating_add(
+                self.active_since
+                    .map_or(Duration::ZERO, |since| now.saturating_duration_since(since)),
+            ) >= Duration::from_millis(limits.max_active_ms)
+    }
+
+    fn limit_pause_due(&self, now: Instant) -> bool {
+        !self.sessions.is_empty()
+            && (self.total_at_limit(self.active_limits)
+                || self.active_time_at_limit(self.active_limits, now))
+    }
+
+    /// The single authoritative limit check: both owner loops call it every pass.
+    fn enforce_limits(
+        &mut self,
+        state: &Arc<Mutex<AppStatus>>,
+        requests: &mpsc::SyncSender<DriverRequest>,
+    ) {
+        if self.limit_pause_requested || self.sessions.is_empty() {
+            return;
+        }
+        let can_pause = {
+            let status = state.lock().expect("application status lock");
+            status.phase == CapturePhase::Collecting && !status.command_pending
+        };
+        if !can_pause {
+            return;
+        }
+        let due = self.limit_pause_due(Instant::now());
+        if !due && !self.all_at_limit() {
+            return;
+        }
+        if requests
+            .try_send(DriverRequest::Command {
+                permit: 0,
+                command: ControlCommand::Pause,
+                reply: None,
+                limits: RecordingLimits::LIVE,
+            })
+            .is_err()
+        {
+            return;
+        }
+        self.limit_pause_requested = true;
+        if due {
+            state.lock().expect("application status lock").limit_reached = true;
+        }
+    }
+
+    /// A source that stopped acknowledging must not leave the owner draining forever.
+    fn expire_seal(
+        &mut self,
+        state: &Arc<Mutex<AppStatus>>,
+        latest_snapshot: &Arc<Mutex<Option<Arc<SessionSnapshot>>>>,
+        work_pending: bool,
+    ) -> Result<(), String> {
+        let Some(queued) = self.seal.as_ref().map(|ack| ack.queued) else {
+            return Ok(());
+        };
+        // A locally pending batch or a scheduled retry still makes progress.
+        if work_pending {
+            return Ok(());
+        }
+        if self
+            .seal_started
+            .is_none_or(|started| started.elapsed() < SEAL_TIMEOUT)
+        {
+            return Ok(());
+        }
+        self.seal = None;
+        self.seal_started = None;
+        self.capture_evidence.integrity = CaptureIntegrity::Incomplete;
+        self.sync_capture_evidence();
+        for (_, session) in &mut self.sessions {
+            if session.status() == clicksync_core::SessionStatus::Collecting {
+                session.pause();
+            }
+        }
+        if !self.sessions.is_empty() {
+            self.publish_snapshot(latest_snapshot)?;
+        }
+        let mut status = state.lock().expect("application status lock");
+        status_complete_error(
+            &mut status,
+            CaptureFault::Incomplete,
+            format!(
+                "capture did not deliver the accepted prefix before the sealing deadline; accepted {queued}, received {}",
+                self.received_sequence
+            ),
+        );
+        Ok(())
     }
 
     fn retire_latest(
@@ -1784,30 +1987,15 @@ fn status_complete_error(status: &mut AppStatus, fault: CaptureFault, error: Str
 mod tests {
     use super::*;
 
-    fn owner() -> SessionOwner {
-        SessionOwner {
-            sessions: Vec::new(),
-            budget: SharedByteBudget::new(SessionConfig::default().managed_memory_budget_bytes),
-            generation: 0,
-            prepared: false,
-            deferred: Vec::new(),
-            received_sequence: 0,
-            received_records: 0,
-            capture_evidence: CaptureEvidence::complete(),
-            seal: None,
-            retired_snapshots: Vec::new(),
-            limit_pause_requested: false,
-        }
-    }
-
     #[test]
     fn source_sequence_gaps_are_preserved_while_transport_watermarks_are_contiguous() {
-        let mut owner = owner();
+        let mut owner = test_owner();
         let state = Arc::new(Mutex::new(AppStatus {
             selected_device_keys: vec![1],
             ..AppStatus::default()
         }));
         let snapshot = Arc::new(Mutex::new(None));
+        owner.next_limits = Some(RecordingLimits::LIVE);
         owner
             .handle_ack(
                 CaptureAck {
@@ -1920,7 +2108,7 @@ mod tests {
             (true, CaptureFault::DeviceDisconnected),
             (false, CaptureFault::QueueOverflow),
         ] {
-            let mut owner = owner();
+            let mut owner = test_owner();
             let state = Arc::new(Mutex::new(AppStatus {
                 selected_device_keys: vec![1],
                 ..Default::default()
@@ -1942,6 +2130,7 @@ mod tests {
                 }],
                 error: None,
             };
+            owner.next_limits = Some(RecordingLimits::LIVE);
             owner.handle_ack(ack.clone(), &state, &snapshot).unwrap();
             owner
                 .handle(
@@ -1972,6 +2161,7 @@ mod tests {
             }
             ack.command = CommandTag::Start;
             ack.generation = 2;
+            owner.next_limits = Some(RecordingLimits::LIVE);
             owner.handle_ack(ack.clone(), &state, &snapshot).unwrap();
             assert!(state.lock().unwrap().capture_fault.is_none());
             assert!(state.lock().unwrap().error.is_none());
@@ -2001,7 +2191,7 @@ mod tests {
                 managed_memory_budget_bytes: 64 * 1024,
                 ..SessionConfig::default()
             };
-            let mut owner = owner();
+            let mut owner = test_owner();
             owner.generation = 7;
             owner.budget = SharedByteBudget::new(config.managed_memory_budget_bytes);
             let mut session =
@@ -2134,7 +2324,7 @@ mod tests {
 
     #[test]
     fn local_pending_batch_does_not_discard_a_failed_duplicate_sequence() {
-        let mut owner = owner();
+        let mut owner = test_owner();
         owner.generation = 7;
         let mut session = Session::default_with_metadata(Default::default()).unwrap();
         session.begin_collecting(1_000_000, true, false).unwrap();
@@ -2166,6 +2356,7 @@ mod tests {
                     command: ControlCommand::Discover,
                     permit: 0,
                     reply: None,
+                    limits: RecordingLimits::LIVE,
                 })
                 .is_ok()
         );
@@ -2192,7 +2383,7 @@ mod tests {
 
     #[test]
     fn independent_dataset_limits_preserve_their_prefixes_without_a_transport_fault() {
-        let mut owner = owner();
+        let mut owner = test_owner();
         owner.generation = 1;
         for (key, limit) in [(1, 2), (2, 4)] {
             let mut session = Session::new(
@@ -2282,7 +2473,7 @@ mod tests {
 
     #[test]
     fn retention_loss_survives_complete_stop_ack_and_reset_keeps_fixed_evidence() {
-        let mut owner = owner();
+        let mut owner = test_owner();
         owner.generation = 1;
         let mut session = Session::new(
             SessionConfig {
@@ -2361,7 +2552,7 @@ mod tests {
     #[test]
     fn incomplete_seal_drains_the_exact_accepted_prefix_even_without_an_assigned_failed_sequence() {
         for (cutoff, queued) in [(2, 2), (3, 2)] {
-            let mut owner = owner();
+            let mut owner = test_owner();
             owner.generation = 1;
             let mut session = Session::default_with_metadata(Default::default()).unwrap();
             session.begin_collecting(1_000_000, true, false).unwrap();

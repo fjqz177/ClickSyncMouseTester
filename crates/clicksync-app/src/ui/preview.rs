@@ -86,7 +86,7 @@ pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
                     let result: gpui::Result<()> = async {
                         let report = Arc::new(Mutex::new(serde_json::json!({"frames": [], "boundary": "Visual fixtures, not physical measurements. No regression suite or capture."})));
                           for (variant, dark, locale) in [("light-zh", false, Locale::Zh), ("dark-zh", true, Locale::Zh), ("light-en", false, Locale::En), ("dark-en", true, Locale::En)] {
-                            for name in ["sensitivity-setup", "sensitivity-setup-wide", "sensitivity-setup-long-name", "sensitivity-setup-waiting", "sensitivity-setup-no-device", "sensitivity-setup-no-other-device", "sensitivity-setup-timeout", "sensitivity", "sensitivity-preparing", "sensitivity-collecting", "sensitivity-finishing", "sensitivity-failure", "sensitivity-expired", "sensitivity-result", "sensitivity-large-result", "sensitivity-wide", "sensitivity-long-name", "calibration", "calibration-result", "keys", "keys-idle", "keys-picking", "keys-pressed", "keys-editing", "keys-long-name", "keys-large-counts", "keys-wide", "keys-motion", "setup", "overview", "overview-hover", "overview-more", "metrics", "datasets", "monitors", "detail", "statistics-trajectory", "statistics-path", "statistics-xy-counts", "statistics-xy-cumulative", "statistics-xy-speed", "statistics-interval", "statistics-histogram", "detail-datasets", "count-hover", "layers", "histogram", "histogram-hover", "histogram-locked", "interval-hover", "comparison", "comparison-histogram", "minimum-detail", "wide-detail", "wide-overview", "long-name", "long-name-data", "long-name-detail", "frequency-three-overview", "frequency-three", "frequency-three-wide", "frequency-three-hover", "overview-three-wide", "maximum-overview", "capture-ready", "capture-paused", "capture-stopped", "minimum-capture-ready", "minimum-capture-paused", "minimum-capture-stopped", "disconnected-sensitivity-setup", "disconnected-sensitivity", "disconnected-polling", "disconnected-polling-reconnected", "disconnected-capture", "disconnected-capture-reconnected"] {
+                                for name in ["sensitivity-setup", "sensitivity-setup-wide", "sensitivity-setup-long-name", "sensitivity-setup-waiting", "sensitivity-setup-no-device", "sensitivity-setup-no-other-device", "sensitivity-setup-timeout", "sensitivity", "sensitivity-preparing", "sensitivity-collecting", "sensitivity-finishing", "sensitivity-failure", "sensitivity-expired", "sensitivity-result", "sensitivity-large-result", "sensitivity-wide", "sensitivity-long-name", "calibration", "calibration-result", "keys", "keys-idle", "keys-picking", "keys-pressed", "keys-editing", "keys-long-name", "keys-large-counts", "keys-wide", "keys-motion", "setup", "overview", "overview-hover", "overview-more", "metrics", "datasets", "monitors", "detail", "statistics-trajectory", "statistics-path", "statistics-xy-counts", "statistics-xy-cumulative", "statistics-xy-speed", "statistics-interval", "statistics-histogram", "detail-datasets", "count-hover", "layers", "histogram", "histogram-hover", "histogram-locked", "interval-hover", "comparison", "comparison-histogram", "minimum-detail", "wide-detail", "wide-overview", "long-name", "long-name-data", "long-name-detail", "frequency-three-overview", "frequency-three", "frequency-three-wide", "frequency-three-hover", "overview-three-wide", "maximum-overview", "capture-ready", "capture-paused", "capture-stopped", "capture-limit-warning", "capture-limit-reached", "minimum-capture-ready", "minimum-capture-paused", "minimum-capture-stopped", "disconnected-sensitivity-setup", "disconnected-sensitivity", "disconnected-polling", "disconnected-polling-reconnected", "disconnected-capture", "disconnected-capture-reconnected"] {
                                 if filter.as_ref().is_some_and(|filter| !name.starts_with(filter.as_str())) { continue; }
                                 if name == "keys-motion" && filter.as_deref() != Some("keys-motion") { continue; }
                                 if name == "keys-motion" && variant != "light-zh" { continue; }
@@ -367,10 +367,42 @@ pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
                                                 received_records: if empty { 0 } else { 4096 },
                                                 phase: if empty { crate::backend::CapturePhase::Empty }
                                                     else if name.ends_with("paused") { crate::backend::CapturePhase::Paused }
+                                                    else if name.ends_with("-limit-warning") { crate::backend::CapturePhase::Collecting }
                                                     else { crate::backend::CapturePhase::Stopped },
                                                 complete: true,
                                                 datasets: datasets.iter().enumerate().map(|(side, data)| (side as u32 + 1, data.clone())).collect(),
                                             }));
+                                            if name.ends_with("-limit-warning") || name.ends_with("-limit-reached") {
+                                                let reached = name.ends_with("-limit-reached");
+                                                host.selected = vec![1, 2];
+                                                host.workspace.dual = true;
+                                                host.workspace.recording = workspace::limit::RecordingLimitState::chart();
+                                                host.workspace.recording.preview_seed(
+                                                    if reached { 60_000 } else { 48_000 },
+                                                    !reached,
+                                                    reached,
+                                                );
+                                                host.workspace.limit_warning = !reached;
+                                                host.workspace.limit_reached = reached;
+                                                host.workspace.preview_status = Some(crate::backend::AppStatus {
+                                                    generation: 1,
+                                                    phase: if reached { crate::backend::CapturePhase::Stopped } else { crate::backend::CapturePhase::Collecting },
+                                                    dataset_records: vec![210_000, 190_000],
+                                                    selected_device_keys: host.selected.clone(),
+                                                    complete: true,
+                                                    limit_reached: reached,
+                                                    ..Default::default()
+                                                });
+                                                // A live capture has no frozen analysis yet; the fixture
+                                                // pins the prefix so the caption matches the seeded state.
+                                                if let Some(prefix) = host.workspace.latest.clone() {
+                                                    host.workspace.analysis = Some(workspace::AnalysisContext {
+                                                        input: prefix,
+                                                        range: None,
+                                                    });
+                                                }
+                                                host.invalidate_analysis();
+                                            }
                                         }
                                         _ => unreachable!(),
                                     }

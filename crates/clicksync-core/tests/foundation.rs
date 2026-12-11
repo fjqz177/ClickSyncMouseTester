@@ -1,8 +1,8 @@
 use clicksync_core::session::{CaptureEvidence, CaptureIntegrity};
 use clicksync_core::{
     AppendOutcome, ExchangeDocument, MousePerformancePacketKind, RawMouseMovementMode,
-    RawMouseRecord, Session, SessionConfig, SessionError, SessionMetadata, SessionStatus,
-    SharedByteBudget, convert_ticks,
+    RawMouseRecord, RecordingLimits, Session, SessionConfig, SessionError, SessionMetadata,
+    SessionStatus, SharedByteBudget, convert_ticks,
 };
 use serde::Deserialize;
 
@@ -14,6 +14,38 @@ fn config() -> SessionConfig {
         managed_memory_budget_bytes: 32 * 1024,
         timestamp_frequency: 10_000_000,
     }
+}
+
+#[test]
+fn recording_limits_pair_product_profiles_with_their_session_config() {
+    let chart = RecordingLimits::CHART;
+    assert!(chart.max_total_events < chart.max_events_per_device);
+    assert!(chart.warning_events_per_device < chart.max_events_per_device);
+    assert_eq!(chart.max_active_ms, 60_000);
+    assert_eq!(chart.max_total_events, 500_000);
+
+    let live = RecordingLimits::LIVE;
+    assert_eq!(live.max_total_events, 2 * live.max_events_per_device);
+    assert_eq!(live.max_events_per_device, 16_000_000);
+    assert!(live.warning_events_per_device < live.max_events_per_device);
+    assert_eq!(live.max_active_ms, 0);
+
+    let mapped = SessionConfig::for_limits(chart, 7_000_000);
+    assert_eq!(mapped.max_session_events, chart.max_events_per_device);
+    assert_eq!(
+        mapped.warning_event_threshold,
+        chart.warning_events_per_device
+    );
+    assert_eq!(mapped.timestamp_frequency, 7_000_000);
+    assert_eq!(
+        mapped.chunk_capacity,
+        SessionConfig::default().chunk_capacity
+    );
+    assert_eq!(
+        mapped.managed_memory_budget_bytes,
+        SessionConfig::default().managed_memory_budget_bytes
+    );
+    mapped.validate().unwrap();
 }
 
 fn record(tick: u64, sequence: u64, x: i32, y: i32, mode: RawMouseMovementMode) -> RawMouseRecord {

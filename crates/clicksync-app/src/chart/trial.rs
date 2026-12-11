@@ -382,19 +382,25 @@ impl CooperativeTrial {
 }
 
 fn sample_capacity(request: &ChartRequest) -> Result<usize, String> {
-    request
-        .prefix
-        .datasets
-        .iter()
-        .try_fold(0_usize, |sum, (_, snapshot)| {
-            let count = snapshot
-                .event_count()
-                .max(ANALYSIS_BLOCK)
-                .checked_next_power_of_two()
-                .ok_or("analysis capacity overflow")?;
-            sum.checked_add(count)
-                .ok_or_else(|| "analysis capacity overflow".into())
-        })
+    sample_capacity_for(
+        request
+            .prefix
+            .datasets
+            .iter()
+            .map(|(_, snapshot)| snapshot.event_count()),
+    )
+}
+
+/// Each dataset rounds up on its own before the view budget adds them together.
+fn sample_capacity_for(mut counts: impl Iterator<Item = usize>) -> Result<usize, String> {
+    counts.try_fold(0_usize, |sum, count| {
+        let count = count
+            .max(ANALYSIS_BLOCK)
+            .checked_next_power_of_two()
+            .ok_or("analysis capacity overflow")?;
+        sum.checked_add(count)
+            .ok_or_else(|| "analysis capacity overflow".into())
+    })
 }
 
 fn cache_capacity(request: &ChartRequest) -> Result<usize, String> {
@@ -669,6 +675,17 @@ mod tests {
         }
         trial.remove(1).unwrap();
         assert!(trial.is_idle());
+    }
+
+    #[test]
+    fn dual_dataset_capacity_rounds_each_dataset_before_summing() {
+        // The documented worst-case split at the 500k product limit: each dataset
+        // reserves its own power-of-two bucket, so one view budgets 786,432 samples.
+        assert_eq!(
+            sample_capacity_for([262_145, 237_855].into_iter()).unwrap(),
+            786_432
+        );
+        assert_eq!(sample_capacity_for([500_000].into_iter()).unwrap(), 524_288);
     }
 
     #[test]

@@ -14,6 +14,35 @@ pub const DEFAULT_TIMESTAMP_FREQUENCY: u64 = 10_000_000;
 const DIRECTORY_PAGE_CAPACITY: usize = 64;
 const ARC_ALLOCATION_HEADER_BYTES: usize = 2 * size_of::<usize>();
 
+/// Per-capture envelope. The session owner enforces `max_total_events` across
+/// every selected dataset and `max_active_ms` on its own monotonic clock; the
+/// per-device event cap is only the session's last-resort retention guard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordingLimits {
+    pub max_total_events: usize,
+    pub max_events_per_device: usize,
+    pub warning_events_per_device: usize,
+    /// Effective recording time; zero disables the time limit.
+    pub max_active_ms: u64,
+}
+
+impl RecordingLimits {
+    /// Performance charts: a short, exactly rendered capture.
+    pub const CHART: Self = Self {
+        max_total_events: 500_000,
+        max_events_per_device: 520_000,
+        warning_events_per_device: 400_000,
+        max_active_ms: 60_000,
+    };
+    /// Reporting-rate and motion measurements keep the long-standing envelope.
+    pub const LIVE: Self = Self {
+        max_total_events: 32_000_000,
+        max_events_per_device: 16_000_000,
+        warning_events_per_device: 8_000_000,
+        max_active_ms: 0,
+    };
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SessionConfig {
     pub max_session_events: usize,
@@ -36,6 +65,15 @@ impl Default for SessionConfig {
 }
 
 impl SessionConfig {
+    pub fn for_limits(limits: RecordingLimits, timestamp_frequency: u64) -> Self {
+        Self {
+            max_session_events: limits.max_events_per_device,
+            warning_event_threshold: limits.warning_events_per_device,
+            timestamp_frequency,
+            ..Self::default()
+        }
+    }
+
     pub fn validate(&self) -> Result<(), SessionError> {
         if self.max_session_events == 0
             || self.warning_event_threshold == 0

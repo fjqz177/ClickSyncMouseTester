@@ -383,6 +383,7 @@ async fn exercise(
         ("overview", Page::Performance),
         ("detail", Page::Performance),
         ("overview-return", Page::Performance),
+        ("limit-reached", Page::Performance),
     ] {
         report.lock().unwrap()["active_case"] = name.into();
         let before = handle.update(cx, |_, window, cx| {
@@ -434,6 +435,22 @@ async fn exercise(
                         host.import_identity += 1;
                         host.workspace.chart_window = true;
                         host.custom_chrome = false;
+                    }
+                    "limit-reached" => {
+                        host.workspace.limit_reached = true;
+                        host.workspace.limit_warning = false;
+                        host.workspace.limit_protection = false;
+                        host.workspace.recording = workspace::limit::RecordingLimitState::chart();
+                        host.workspace.recording.preview_seed(60_000, false, true);
+                        host.workspace.preview_status = Some(crate::backend::AppStatus {
+                            generation: host.page_generation,
+                            phase: crate::backend::CapturePhase::Stopped,
+                            complete: true,
+                            limit_reached: true,
+                            dataset_records: vec![snapshot.event_count()],
+                            selected_device_keys: host.selected.clone(),
+                            ..Default::default()
+                        });
                     }
                     "detail" => host.open_plot_detail(16, false),
                     "overview-return" => host.show_plot_overview(),

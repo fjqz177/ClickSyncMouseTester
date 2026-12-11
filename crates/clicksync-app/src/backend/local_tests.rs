@@ -351,6 +351,37 @@ fn local_loop_retries_seal_without_new_records_and_shutdown_timeout_preserves_ow
 }
 
 #[test]
+fn motion_prepare_carries_the_long_profile() {
+    use clicksync_capture::observation::MotionRequest;
+
+    let (runtime, _reader) = CaptureRuntime::spawn(true).unwrap();
+    let shared = runtime.shared();
+    let id = shared.motion.reserve().unwrap();
+    let state = Arc::new(Mutex::new(AppStatus::default()));
+    let (ingestion, controls) = mpsc::sync_channel(4);
+    let request = MotionRequest {
+        id,
+        excluded: None,
+        capture_generation: Some(1),
+        timeout: Some(Duration::from_millis(20)),
+    };
+    let permit = shared.permit.ticket();
+    let driver = thread::spawn(move || {
+        let mut transport = ControlTransport::Local(Box::new(runtime));
+        drive_motion(&mut transport, request, permit, &ingestion, &state)
+    });
+    let (limits, prepared) = match controls.recv_timeout(WAIT).unwrap() {
+        IngestMessage::Prepare { limits, reply } => (limits, reply),
+        _ => panic!("motion must prepare the owner before arming"),
+    };
+    assert_eq!(limits, RecordingLimits::LIVE);
+    prepared.send(()).unwrap();
+    // Without an owner or reports the observation cannot settle; the profile is the point.
+    let _ = driver.join().unwrap();
+    shared.motion.cancel(id);
+}
+
+#[test]
 fn local_driver_discards_stale_fault_stop_using_source_generation_not_lagging_owner() {
     let mut backend = Backend::spawn_in_process(true).unwrap();
     backend
@@ -370,7 +401,10 @@ fn local_driver_discards_stale_fault_stop_using_source_generation_not_lagging_ow
     backend.wake_owner();
     at_barrier.recv_timeout(WAIT).unwrap();
     let reset = backend
-        .enqueue_tracked(ControlCommand::Reset { generation: 8 })
+        .enqueue_tracked(
+            ControlCommand::Reset { generation: 8 },
+            RecordingLimits::LIVE,
+        )
         .unwrap();
     assert_eq!(reset.recv_timeout(WAIT).unwrap().unwrap().generation, 8);
     assert_eq!(backend.state().generation, 7);
@@ -421,7 +455,10 @@ fn local_owner_cancellation_is_ordered_before_the_next_prepare_after_a_successfu
     assert!(
         backend
             .ingestion
-            .send(IngestMessage::Prepare(reply))
+            .send(IngestMessage::Prepare {
+                limits: RecordingLimits::LIVE,
+                reply,
+            })
             .is_ok()
     );
     backend.wake_owner();

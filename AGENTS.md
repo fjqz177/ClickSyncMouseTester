@@ -49,6 +49,9 @@ cargo fmt --all   # 提交前；仓库当前 fmt 干净
 
 数据流：`capture`（Raw Input → `rtrb` 环 → `CapturedRecord`）→ `app::backend`（`SessionOwner` 写入 `core::Session`）→ 只读 `Arc<SessionSnapshot>` / `SessionPrefix` → `chart::analysis`（CPU）→ `chart::gpu`（D3D11）→ GPUI。
 
+- 录制上限由 `core::RecordingLimits` 分档：性能图表窗口用 `CHART`（有效 60 秒或双鼠标合计 50 万条，先到先停），回报率/灵敏度/校准/按键用 `LIVE`（每设备 16M、合计 32M、不限时）。`SessionConfig` 的每设备条数只是 52 万的最后防线；合计条数与有效时长只有 `SessionOwner` 执行，且 `ingest_loop`（pipe）与 `local::ingest_local`（产品路径）都必须调用 `SessionOwner::enforce_limits`。UI 的 `RecordingLimitState` 只负责倒计时/80% 提示和收到 `AppStatus.limit_reached` 后发一次 Stop。
+- 限制 Profile 随控制命令的 `Prepare` 送达 owner（`IngestMessage::Prepare { limits, .. }`），Start ACK 取 `next_limits`，缺失或不一致即 fail-closed；Resume 的 Prepare 只是排空屏障，motion 采集的 Prepare 固定传 `LIVE`，否则 `handle_ack(Start)` 无法建立会话。封口（`seal`）2 秒内未收到已接受序号会转 `Faulted/Incomplete`；owner 仍有本地待提交批次或重试计划时不判超时。
+
 - 生产界面走进程内采集 `Backend::spawn_in_process`（Raw Input 独占本进程一条线程）。子进程 `clicksync-capture.exe` + 双命名管道（data/control，帧格式在 `core::protocol`）这条路径保留并由 `tests/capture.rs` 覆盖，产品本身不运行它。
 - 单写者：`SessionOwner`（`clicksync-session-owner` 线程）是 `Session` 的唯一写者，读者只拿不可变快照；`clicksync-control-driver` 是唯一改 generation 的线程。跨线程只传 `Arc<Snapshot>` 和消息。
 - `CapturePermit` 票据：权限一经更新旧票据即失效，排队中的旧 Start/Resume 不会被重新放行。

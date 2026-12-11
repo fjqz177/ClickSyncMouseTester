@@ -106,6 +106,7 @@ impl GpuiHost {
                     host.view = view;
                     host.parameter_version = parameter_version;
                     host.workspace.chart_window = true;
+                    host.workspace.recording = workspace::limit::RecordingLimitState::chart();
                     host.workspace.dual = host.selected.len() == 2;
                     host.workspace.return_to = Some(main);
                     if let Some(backend) = &host.runtime.borrow().backend {
@@ -548,6 +549,7 @@ impl GpuiHost {
                         host.receiver,
                         "discover",
                         clicksync_core::protocol::ControlCommand::RescanDevices,
+                        clicksync_core::RecordingLimits::LIVE,
                     )
                 {
                     host.control_error = Some(Issue::Diagnostic(error));
@@ -659,14 +661,26 @@ impl GpuiHost {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.0))
-                            .line_height(px(22.0))
-                            .text_color(rgb(if error.is_some() {
-                                palette.accent
-                            } else {
-                                palette.muted
-                            }))
-                            .child(status),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .line_height(px(22.0))
+                                    .text_color(rgb(if error.is_some() {
+                                        palette.accent
+                                    } else {
+                                        palette.muted
+                                    }))
+                                    .child(status),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .line_height(px(18.0))
+                                    .text_color(rgb(palette.muted))
+                                    .child(self.t(S::RECORDING_LIMIT_SETUP)),
+                            ),
                     )
                     .child(next_button),
             )

@@ -1,6 +1,6 @@
 //! Localized strings for mouse performance analysis.
 
-use crate::i18n::{Loc, loc};
+use crate::i18n::{Loc, Locale, loc, tfmt};
 
 pub(crate) const SELECT_AVAILABLE: Loc = loc(
     "请选择可用且不同的鼠标设备。",
@@ -93,6 +93,36 @@ pub(crate) const CLICK_CANVAS_PRESS: Loc = loc(
     "点击画布任意位置或按 S 从中心开始，移动鼠标绘制采样点",
     "Click the canvas or press S to start at the center, then move to draw samples",
 );
+
+pub(crate) const RECORDING_LIMIT_SETUP: Loc = loc(
+    "单次录制上限：60 秒或 50 万条（双鼠标合计）。",
+    "Single capture limit: 60 s or 500k samples across both mice.",
+);
+pub(crate) const RECORDING_LIMIT_WARNING: Loc = loc(
+    "即将达到录制上限，可随时停止并导出。",
+    "Approaching the recording limit. Stop and export whenever you are ready.",
+);
+pub(crate) const RECORDING_LIMIT_REACHED: Loc = loc(
+    "已达到单次录制上限，录制已停止。可导出记录或按 S 开始新记录。",
+    "The single-capture limit was reached and recording stopped. Export it or press S to start a new recording.",
+);
+pub(crate) const RECORDING_LIMIT_PROTECTION: Loc = loc(
+    "已达到录制保护上限，最后一段数据可能未写入。",
+    "The capture protection limit was reached; the final segment may not have been written.",
+);
+
+pub(crate) fn recording_status(
+    locale: Locale,
+    remaining: &str,
+    events: &str,
+    max_events: &str,
+) -> String {
+    tfmt!(
+        locale,
+        "剩余 {remaining} · {events}/{max_events}",
+        "{remaining} left · {events}/{max_events}"
+    )
+}
 
 pub(crate) const MODE_SINGLE: Loc = loc("单鼠标", "Single mouse");
 pub(crate) const MODE_DUAL: Loc = loc("双鼠标对比", "Compare two mice");
