@@ -15,8 +15,13 @@ pub(in crate::ui) fn run(path: PathBuf) -> Result<(), Box<dyn std::error::Error>
             cx.quit();
             return;
         }
-        let bounds = Bounds::centered(None, size(px(DEFAULT_WIDTH as f32), px(DEFAULT_HEIGHT as f32)), cx);
-        let opened = open_startup_with(bounds, outcome.clone(), cx, || {
+        let plan = super::super::window_geometry::centered_plan(
+            cx,
+            DEFAULT_WIDTH,
+            DEFAULT_HEIGHT,
+            super::super::window_geometry::design_min(),
+        );
+        let opened = open_startup_with(plan, outcome.clone(), cx, || {
             std::thread::sleep(Duration::from_millis(1500));
             runtime::StartupServices::new(true)
         });

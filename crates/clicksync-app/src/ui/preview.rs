@@ -1,9 +1,13 @@
 //! Opt-in visual contact sheets. No capture, preferences, assertions or baselines.
 use super::*;
 
-pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(
+    directory: PathBuf,
+    requested: Option<(u32, u32)>,
+) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&directory)?;
     let filter = std::env::var("CLICKSYNC_PREVIEW_FILTER").ok();
+    let (design_width, design_height) = requested.unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT));
     let make_snapshot =
         |display_name: &str,
          count: u64,
@@ -71,7 +75,15 @@ pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
         .detach();
         let failed = failure.clone();
         let opened = cx.open_window(
-            WindowOptions { show: true, ..shell::main_options(Bounds::centered(None, size(px(DEFAULT_WIDTH as f32), px(DEFAULT_HEIGHT as f32)), cx)) },
+            WindowOptions {
+                show: true,
+                ..shell::main_options(super::window_geometry::centered_plan(
+                    cx,
+                    design_width,
+                    design_height,
+                    super::window_geometry::probe_min(),
+                ))
+            },
             move |window, cx| {
                 let host = cx.new(|cx| {
                     let mut host = GpuiHost::new(window, Arc::new(Mutex::new(Default::default())), None, false, cx);
@@ -92,7 +104,17 @@ pub(super) fn run(directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> 
                                 if name == "keys-motion" && variant != "light-zh" { continue; }
                                 handle.update(cx, |_, window, cx| rendered.update(cx, |host, cx| {
                                     host.settings.dark = dark;
-                                    window.resize(size(px(MIN_WIDTH as f32), px(MIN_HEIGHT as f32)));
+                                    let (width, height) = if requested.is_none()
+                                        && name.starts_with("minimum-")
+                                    {
+                                        (
+                                            super::window_geometry::MIN_WIDTH,
+                                            super::window_geometry::MIN_HEIGHT,
+                                        )
+                                    } else {
+                                        (design_width, design_height)
+                                    };
+                                    window.resize(size(px(width as f32), px(height as f32)));
                                     host.runtime.borrow_mut().device_catalog.update(&(1..=2).map(|key| clicksync_core::devices::DeviceDescriptor {
                                         key, metadata: clicksync_core::SessionMetadata { display_name: format!("Mouse {}", if key == 1 { "A" } else { "B" }), device_id: format!("preview-{key}"), button_count: 5, ..Default::default() }, ..Default::default()
                                     }).collect::<Vec<_>>());

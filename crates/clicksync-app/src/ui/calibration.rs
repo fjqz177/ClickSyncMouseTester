@@ -241,10 +241,11 @@ impl GpuiHost {
     }
     pub(super) fn render_calibration(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
+        let compact = super::viewport::Viewport::of(window).compact();
         let frame = self.calibration.frame.clone();
         let recommended = frame.as_ref().and_then(|frame| frame.recommended_angle);
         let header = div()
@@ -252,7 +253,7 @@ impl GpuiHost {
             .grid_cols(3)
             .items_center()
             .gap(px(24.0))
-            .py(px(22.0))
+            .py(px(if compact { 16.0 } else { 22.0 }))
             .flex_shrink_0()
             .child(
                 div()
@@ -483,7 +484,7 @@ impl GpuiHost {
             .flex()
             .flex_col()
             .flex_1()
-            .min_h(px(320.0))
+            .min_h(px(if compact { 240.0 } else { 320.0 }))
             .px(px(16.0))
             .pt(px(14.0))
             .pb(px(16.0))
@@ -563,6 +564,8 @@ impl GpuiHost {
                     }
                 }),
             );
+        #[cfg(feature = "ui-restoration-probe")]
+        let surface = surface.child(super::probe::control_bounds(self.probe_bottom.clone()));
         div()
             .id("calibration-page")
             .size_full()

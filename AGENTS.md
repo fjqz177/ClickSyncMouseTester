@@ -50,6 +50,8 @@ cargo fmt --all   # 提交前；仓库当前 fmt 干净
 数据流：`capture`（Raw Input → `rtrb` 环 → `CapturedRecord`）→ `app::backend`（`SessionOwner` 写入 `core::Session`）→ 只读 `Arc<SessionSnapshot>` / `SessionPrefix` → `chart::analysis`（CPU）→ `chart::gpu`（D3D11）→ GPUI。
 
 - 录制上限由 `core::RecordingLimits` 分档：性能图表窗口用 `CHART`（有效 60 秒或双鼠标合计 50 万条，先到先停），回报率/灵敏度/校准/按键用 `LIVE`（每设备 16M、合计 32M、不限时）。`SessionConfig` 的每设备条数只是 52 万的最后防线；合计条数与有效时长只有 `SessionOwner` 执行，且 `ingest_loop`（pipe）与 `local::ingest_local`（产品路径）都必须调用 `SessionOwner::enforce_limits`。UI 的 `RecordingLimitState` 只负责倒计时/80% 提示和收到 `AppStatus.limit_reached` 后发一次 Stop。
+
+- 窗口几何：`ui/window_geometry.rs` 按显示器工作区（`rcWork`，逻辑像素）计算启动与最小尺寸，`ui/viewport.rs` 按视口高度分 `Regular/Compact/Tight`；`shell::frame` 在非 Regular 档只为表单页提供页面级滚动，图表页与按键页由自身处理。尺寸验收用 `--preview-ui <目录> [WxH]` 与 `--profile-page-ui <报告> [WxH]`，`[WxH]` 是窗口外框尺寸。
 - 限制 Profile 随控制命令的 `Prepare` 送达 owner（`IngestMessage::Prepare { limits, .. }`），Start ACK 取 `next_limits`，缺失或不一致即 fail-closed；Resume 的 Prepare 只是排空屏障，motion 采集的 Prepare 固定传 `LIVE`，否则 `handle_ack(Start)` 无法建立会话。封口（`seal`）2 秒内未收到已接受序号会转 `Faulted/Incomplete`；owner 仍有本地待提交批次或重试计划时不判超时。
 
 - 生产界面走进程内采集 `Backend::spawn_in_process`（Raw Input 独占本进程一条线程）。子进程 `clicksync-capture.exe` + 双命名管道（data/control，帧格式在 `core::protocol`）这条路径保留并由 `tests/capture.rs` 覆盖，产品本身不运行它。
@@ -66,7 +68,7 @@ cargo fmt --all   # 提交前；仓库当前 fmt 干净
 
 ## 可选功能与 `CLICKSYNC_*` 环境变量
 
-- `ui-restoration-probe`（app）：注入受控输入、PNG 帧捕获，并给 `ui::run` 加 CLI 探针 `--profile-startup-ui`、`--preview-ui`、`--profile-page-ui`、`--profile-chart-workspace`、`--profile-live-chart`、`--smoke-business-motion`，各接一个报告路径。`CLICKSYNC_PREVIEW_FILTER` 按前缀过滤预览场景，但图表类场景（`metrics`/`datasets`/`monitors`/`detail`…）只设置增量状态、依赖前序场景把页面切到工作区，单独过滤会渲染成设置页——要它们就跑完整序列。
+- `ui-restoration-probe`（app）：注入受控输入、PNG 帧捕获，并给 `ui::run` 加 CLI 探针 `--profile-startup-ui`、`--preview-ui`、`--profile-page-ui`、`--profile-chart-workspace`、`--profile-live-chart`、`--smoke-business-motion`，各接一个报告路径。`--preview-ui` 与 `--profile-page-ui` 接受可选的 `WxH` 外框尺寸，`CLICKSYNC_PROBE_SIZE=WxH` 提供同样的默认值。`CLICKSYNC_PREVIEW_FILTER` 按前缀过滤预览场景，但图表类场景（`metrics`/`datasets`/`monitors`/`detail`…）只设置增量状态、依赖前序场景把页面切到工作区，单独过滤会渲染成设置页——要它们就跑完整序列。
 - `diagnostic-window`（capture）：构建 `clicksync-capture-diagnostic`，运行需 `CLICKSYNC_CAPTURE_DIAGNOSTIC_DIRECTORY`。
 - 正式 exe 设 `CLICKSYNC_CAPTURE_REPORT_DIR` 会开启运行时采集诊断；`CLICKSYNC_PRODUCT_VERSION` 在 build.rs 覆盖 exe 版本资源；`CLICKSYNC_CAPTURE_WORKLOAD` + `CLICKSYNC_CAPTURE_STANDALONE_REPORT` 触发独立测量（仅 Release，负载样例在 `crates/clicksync-capture/fixtures/capture-workload.json`）。
 

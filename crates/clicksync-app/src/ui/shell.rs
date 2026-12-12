@@ -1,6 +1,8 @@
 //! Startup carrier, native window chrome, and the main-window handoff.
 use crate::i18n::strings::shared as S;
 
+use super::viewport::Viewport;
+use super::window_geometry::WindowPlan;
 use super::*;
 use gpui::private::anyhow::{anyhow, bail};
 use gpui::{App, Div, FocusHandle, Stateful, WindowHandle};
@@ -165,7 +167,7 @@ pub(super) fn toggle_maximize(window: &Window) {
     let _ = unsafe { ShowWindowAsync(hwnd(window), command) };
 }
 
-pub(super) fn main_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
+pub(super) fn main_options(plan: WindowPlan) -> WindowOptions {
     WindowOptions {
         show: false,
         titlebar: Some(TitlebarOptions {
@@ -173,8 +175,8 @@ pub(super) fn main_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
             appears_transparent: true,
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(MIN_WIDTH as f32), px(MIN_HEIGHT as f32))),
+        window_bounds: Some(WindowBounds::Windowed(plan.bounds)),
+        window_min_size: Some(plan.min_size),
         ..Default::default()
     }
 }
@@ -229,6 +231,7 @@ fn configure_startup_chrome(handle: HWND) -> gpui::Result<()> {
 
 pub(super) struct StartupShell {
     pub runtime: Option<Rc<RefCell<runtime::AppRuntime>>>,
+    plan: WindowPlan,
     settings: Settings,
     preference_edits: [bool; 2],
     pending_page: Option<Page>,
@@ -241,15 +244,15 @@ pub(super) struct StartupShell {
 }
 
 pub(super) fn open_startup(
-    bounds: Bounds<gpui::Pixels>,
+    plan: WindowPlan,
     outcome: Arc<Mutex<WindowSmokeReport>>,
     cx: &mut App,
 ) -> gpui::Result<WindowHandle<StartupShell>> {
-    open_startup_with(bounds, outcome, cx, || runtime::StartupServices::new(true))
+    open_startup_with(plan, outcome, cx, || runtime::StartupServices::new(true))
 }
 
 fn open_startup_with(
-    bounds: Bounds<gpui::Pixels>,
+    plan: WindowPlan,
     outcome: Arc<Mutex<WindowSmokeReport>>,
     cx: &mut App,
     initialize: impl FnOnce() -> runtime::StartupServices + Send + 'static,
@@ -265,13 +268,14 @@ fn open_startup_with(
             kind: gpui::WindowKind::PopUp,
             is_resizable: false,
             is_minimizable: false,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(WindowBounds::Windowed(plan.bounds)),
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
         move |window, cx| {
             let shell = cx.new(|cx| StartupShell {
                 runtime: None,
+                plan: plan.clone(),
                 settings: Settings::default(),
                 preference_edits: [false; 2],
                 pending_page: None,
@@ -388,7 +392,7 @@ impl StartupShell {
         self.transferring = true;
         let outcome = self.outcome.clone();
         let error = self.error.clone();
-        let opened = cx.open_window(main_options(window.bounds()), move |window, cx| {
+        let opened = cx.open_window(main_options(self.plan.clone()), move |window, cx| {
             let host = cx.new(|cx| {
                 cx.observe_window_bounds(window, |host: &mut GpuiHost, window, cx| {
                     host.bounds_changed(window);
@@ -756,6 +760,23 @@ pub(super) fn frame(
                 window.remove_window();
             })),
         );
+    let viewport = Viewport::of(window);
+    let surface = host.surface();
+    let scroll = viewport.page_scrolls(surface);
+    let area = div().flex_1().min_h_0().w_full().flex().flex_col();
+    let area = if scroll {
+        // The explicit height keeps page-level flex layouts intact while the
+        // frame owns the only scroll container.
+        let height = viewport
+            .content_height()
+            .max(surface.min_content_height(viewport.tier));
+        area.id(("page-scroll", surface.scroll_id()))
+            .overflow_y_scroll()
+            .child(div().w_full().h(px(height)).flex_shrink_0().child(content))
+            .into_any_element()
+    } else {
+        area.overflow_hidden().child(content).into_any_element()
+    };
     let mut root = div()
         .id("product-root")
         .relative()
@@ -769,16 +790,7 @@ pub(super) fn frame(
         .track_focus(&host.focus)
         .on_key_down(cx.listener(|host, event, window, cx| host.keyboard(event, window, cx)))
         .child(header)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(content),
-        );
+        .child(area);
     if host.menu.visible() {
         let bounds = window.viewport_size();
         let geometry = navigation::geometry(f32::from(bounds.width), f32::from(bounds.height));

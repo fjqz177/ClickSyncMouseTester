@@ -941,6 +941,8 @@ impl GpuiHost {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
+        let viewport = super::viewport::Viewport::of(window);
+        let layout = viewport.chart_layout();
         let phase = self
             .workspace
             .analysis
@@ -955,7 +957,7 @@ impl GpuiHost {
         let gutter = (viewport_width * 0.014).clamp(16.0, 28.0);
         let width = viewport_width - gutter * 2.0;
         let bottom = viewport_width - 32.0 < 1120.0;
-        let rail_width = 196.0;
+        let rail_width = layout.rail_width;
         let workspace_gap = 12.0;
         let main_width = (width - rail_width - workspace_gap).max(1.0);
         let sidebar_width = (main_width * 0.31).clamp(300.0, 460.0);
@@ -1632,7 +1634,7 @@ impl GpuiHost {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .min_h(px(160.0))
+                        .min_h(px(layout.monitor_min))
                         .flex()
                         .flex_col()
                         .overflow_hidden()
@@ -1732,7 +1734,7 @@ impl GpuiHost {
             let summary_height = if main_width < 780.0 { 56.0 } else { 28.0 };
             let main = div()
                 .flex_1()
-                .min_h(px(360.0))
+                .min_h(px(layout.main_min))
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -1948,7 +1950,7 @@ impl GpuiHost {
                 .when(!self.settings.monitor_metrics.is_empty(), |row| {
                     row.child(
                         monitors
-                            .when(bottom, |row| row.h(px(210.0)).flex_shrink_0())
+                            .when(bottom, |row| row.h(px(layout.bottom_row)).flex_shrink_0())
                             .when(!bottom, |row| row.w(px(sidebar_width)).flex_shrink_0()),
                     )
                 });

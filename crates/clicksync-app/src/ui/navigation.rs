@@ -804,7 +804,9 @@ pub(super) fn menu<T: 'static>(
         menu_height,
     } = geometry;
     let ready = motion.accepts_input();
-    let item_height = geometry.item_height();
+    // Keep the render scale readable on a short curtain; the items container
+    // already scrolls, so five floor-sized items may exceed its height.
+    let item_height = geometry.item_height().max(MENU_ITEM_HEIGHT * 0.72);
     let item_scale = item_height / MENU_ITEM_HEIGHT;
     let title_scale = MENU_TITLE_SCALE * item_scale;
     let title_height = TITLE_HEIGHT * item_scale;

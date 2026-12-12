@@ -30,6 +30,8 @@ mod probe;
 mod runtime;
 mod sensitivity;
 mod shell;
+mod viewport;
+mod window_geometry;
 mod workspace;
 use clicksync_chart::analysis::keys::{KeyEngine, KeyIdentity};
 use gpui::{
@@ -46,10 +48,8 @@ use std::{
     time::Duration,
 };
 
-const DEFAULT_WIDTH: u32 = 1300;
-const DEFAULT_HEIGHT: u32 = 800;
-const MIN_WIDTH: u32 = 1240;
-const MIN_HEIGHT: u32 = 800;
+#[cfg(any(test, feature = "ui-restoration-probe"))]
+use window_geometry::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "ui-restoration-probe")]
@@ -62,18 +62,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(feature = "ui-restoration-probe")]
     if std::env::args().nth(1).as_deref() == Some("--preview-ui") {
-        return preview::run(PathBuf::from(
-            std::env::args().nth(2).ok_or("preview directory missing")?,
-        ));
+        let directory = std::env::args().nth(2).ok_or("preview directory missing")?;
+        let size = parse_probe_size(std::env::args().nth(3))?;
+        return preview::run(PathBuf::from(directory), size);
     }
     #[cfg(feature = "ui-restoration-probe")]
     if std::env::args().nth(1).as_deref() == Some("--profile-page-ui") {
         let mut arguments = std::env::args().skip(2);
         let report = arguments.next().ok_or("page profile path missing")?;
+        let size = parse_probe_size(arguments.next())?;
         if arguments.next().is_some() {
             return Err("too many page profile arguments".into());
         }
-        return page_profile::run(PathBuf::from(report));
+        return page_profile::run(PathBuf::from(report), size);
     }
     #[cfg(feature = "ui-restoration-probe")]
     if std::env::args().nth(1).as_deref() == Some("--profile-chart-workspace") {
@@ -126,12 +127,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 })
                 .detach();
-                let bounds = Bounds::centered(
-                    None,
-                    size(px(DEFAULT_WIDTH as f32), px(DEFAULT_HEIGHT as f32)),
-                    cx,
-                );
-                if let Err(error) = shell::open_startup(bounds, app_outcome.clone(), cx) {
+                let plan = window_geometry::startup_plan(cx);
+                if let Err(error) = shell::open_startup(plan, app_outcome.clone(), cx) {
                     outcome_error(&app_outcome, error.to_string());
                     cx.quit();
                 }
@@ -153,6 +150,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 fn outcome_error(outcome: &Arc<Mutex<WindowSmokeReport>>, error: String) {
     outcome.lock().expect("window outcome").error = Some(error);
+}
+
+#[cfg(feature = "ui-restoration-probe")]
+fn parse_probe_size(
+    argument: Option<String>,
+) -> Result<Option<(u32, u32)>, Box<dyn std::error::Error>> {
+    let raw = argument.or_else(|| std::env::var("CLICKSYNC_PROBE_SIZE").ok());
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let (width, height) = raw
+        .split_once('x')
+        .ok_or_else(|| format!("window size must be WIDTHxHEIGHT, got {raw}"))?;
+    let width: u32 = width.parse()?;
+    let height: u32 = height.parse()?;
+    if width < 320 || height < 240 {
+        return Err("window size must be at least 320x240".into());
+    }
+    Ok(Some((width, height)))
 }
 
 #[cfg(feature = "ui-restoration-probe")]
@@ -203,6 +219,8 @@ async fn activate_smoke_capture_window(
 struct GpuiHost {
     bridge: Option<GpuiBridge>,
     outcome: Arc<Mutex<WindowSmokeReport>>,
+    #[cfg(feature = "ui-restoration-probe")]
+    probe_bottom: Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
     chart: Option<Rc<RefCell<ChartView>>>,
     runtime: Rc<RefCell<runtime::AppRuntime>>,
     receiver: runtime::ReceiverId,
@@ -402,6 +420,8 @@ impl GpuiHost {
         let mut host = Self {
             bridge,
             outcome,
+            #[cfg(feature = "ui-restoration-probe")]
+            probe_bottom: Rc::new(std::cell::Cell::new(Bounds::default())),
             chart,
             runtime,
             receiver,
@@ -1553,6 +1573,18 @@ impl GpuiHost {
             }
         }
         cx.notify();
+    }
+
+    fn surface(&self) -> viewport::Surface {
+        match self.page {
+            Page::Keys => viewport::Surface::Keys,
+            Page::Sensitivity => viewport::Surface::Sensitivity,
+            Page::Calibration => viewport::Surface::Calibration,
+            Page::Performance if self.workspace.chart_window => viewport::Surface::Chart,
+            Page::Performance => viewport::Surface::Setup,
+            Page::Polling => viewport::Surface::Polling,
+            Page::Settings => viewport::Surface::Setup,
+        }
     }
 
     fn bounds_changed(&mut self, window: &Window) {

@@ -41,9 +41,7 @@ fn run_window(path: PathBuf) -> gpui::Result<()> {
         let opened = cx.open_window(
             WindowOptions {
                 show: true,
-                ..shell::main_options(Bounds::centered(
-                    None, size(px(DEFAULT_WIDTH as f32), px(DEFAULT_HEIGHT as f32)), cx,
-                ))
+                ..shell::main_options(super::window_geometry::probe_plan(cx))
             },
             move |window, cx| {
                 let parent = cx.new(|cx| {

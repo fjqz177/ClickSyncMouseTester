@@ -727,9 +727,12 @@ impl GpuiHost {
         ""
     }
     fn sensitivity_size(&self, window: &Window) -> (f32, f32) {
+        let compact = super::viewport::Viewport::of(window).compact();
         (
             f32::from(window.viewport_size().width) - 136.0,
-            f32::from(window.viewport_size().height) - shell::CAPTION_HEIGHT - 124.0,
+            f32::from(window.viewport_size().height)
+                - shell::CAPTION_HEIGHT
+                - if compact { 96.0 } else { 124.0 },
         )
     }
     pub(super) fn render_sensitivity(
@@ -739,6 +742,7 @@ impl GpuiHost {
     ) -> Stateful<Div> {
         self.initialize_sensitivity_editor(window, cx);
         let palette = design::Palette::for_theme(self.settings.dark);
+        let compact = super::viewport::Viewport::of(window).compact();
         let step = self.sensitivity.step;
         self.sensitivity
             .editor
@@ -783,7 +787,7 @@ impl GpuiHost {
             );
         }
         let mut footer = div()
-            .h(px(64.0))
+            .h(px(if compact { 56.0 } else { 64.0 }))
             .flex_shrink_0()
             .border_t_1()
             .border_color(rgb(palette.hairline))
@@ -908,8 +912,8 @@ impl GpuiHost {
                         .child(form),
                 );
                 let ready = self.sensitivity_ready();
-                footer = footer.justify_end().child(
-                    design::button(
+                footer = footer.justify_end().child({
+                    let next = design::button(
                         "sensitivity-next",
                         self.t(S::NEXT),
                         palette,
@@ -930,8 +934,13 @@ impl GpuiHost {
                     .on_click(cx.listener(|host, _, window, cx| {
                         host.sensitivity_stage(Step::Measure, window);
                         cx.notify();
-                    })),
-                );
+                    }));
+                    #[cfg(feature = "ui-restoration-probe")]
+                    let next = next
+                        .relative()
+                        .child(super::probe::control_bounds(self.probe_bottom.clone()));
+                    next
+                });
             }
             Step::Measure => {
                 // Keep secondary text above 4.5:1 on the light measurement canvas.
@@ -1445,8 +1454,8 @@ impl GpuiHost {
             .flex()
             .flex_col()
             .px(px(68.0))
-            .pt(px(12.0))
-            .pb(px(18.0))
+            .pt(px(if compact { 8.0 } else { 12.0 }))
+            .pb(px(if compact { 12.0 } else { 18.0 }))
             .bg(rgb(palette.background))
             .text_color(rgb(palette.text))
             .font(design::ui_font())

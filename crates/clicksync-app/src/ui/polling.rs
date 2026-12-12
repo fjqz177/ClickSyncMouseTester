@@ -706,7 +706,13 @@ impl GpuiHost {
         let enabled = !locked && !pending;
         let frame = self.polling.frame.as_ref().filter(|_| has_session);
         let metrics = frame.map(|frame| &frame.metrics);
-        let density = ((f32::from(window.viewport_size().height) - 300.0) / 640.0).clamp(0.68, 1.0);
+        let viewport = super::viewport::Viewport::of(window);
+        let compact = viewport.compact();
+        let density = if compact {
+            ((viewport.content_height() - 280.0) / 660.0).clamp(0.55, 1.0)
+        } else {
+            ((viewport.height - 300.0) / 640.0).clamp(0.68, 1.0)
+        };
         let readout_size = self.polling.readout.as_ref().unwrap().read(cx).size();
         let unit_left = (readout_size.width
             + self
@@ -762,8 +768,8 @@ impl GpuiHost {
             .flex_shrink_0()
             .border_t_1()
             .border_color(rgb(palette.hairline))
-            .pt(px(20.0))
-            .pb(px(28.0));
+            .pt(px(if compact { 12.0 } else { 20.0 }))
+            .pb(px(if compact { 18.0 } else { 28.0 }));
         for (title, value) in [
             (
                 self.t(S::PEAK_TIER),
@@ -847,7 +853,7 @@ impl GpuiHost {
                 div()
                     .relative()
                     .flex_1()
-                    .min_h(px(210.0))
+                    .min_h(px(if compact { 176.0 } else { 210.0 }))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -1066,8 +1072,8 @@ impl GpuiHost {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let end = div()
                             .id("polling-end")
                             .relative()
                             .flex_1()
@@ -1101,8 +1107,12 @@ impl GpuiHost {
                             .on_click(cx.listener(|host, _, _, cx| {
                                 host.polling_end();
                                 cx.notify();
-                            })),
-                    ),
+                            }));
+                        #[cfg(feature = "ui-restoration-probe")]
+                        let end =
+                            end.child(super::probe::control_bounds(self.probe_bottom.clone()));
+                        end
+                    }),
             );
         let shortcuts = div()
             .relative()

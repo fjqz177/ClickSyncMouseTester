@@ -49,6 +49,7 @@ impl GpuiHost {
         let persist_settings = self.persist_settings;
         let main = (window.window_handle(), cx.entity().downgrade());
         let display_id = window.display(cx).map(|display| display.id());
+        let plan = super::window_geometry::plan_for_window(window);
         let opened = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -57,7 +58,7 @@ impl GpuiHost {
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Maximized(window.window_bounds().get_bounds())),
-                window_min_size: Some(size(px(MIN_WIDTH as f32), px(MIN_HEIGHT as f32))),
+                window_min_size: Some(plan.min_size),
                 display_id,
                 ..Default::default()
             },
@@ -262,18 +263,24 @@ impl GpuiHost {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
+        let compact = super::viewport::Viewport::of(window).compact();
         let pending = self.runtime.borrow().pending_action().is_some()
             || self.workspace.opening
             || self.workspace.child.is_some();
-        let display_size =
-            ((f32::from(window.viewport_size().width) - 136.0) / 8.0).clamp(96.0, 124.0);
-        let mut modes = div().flex().flex_col().gap(px(10.0));
+        let display_size = ((f32::from(window.viewport_size().width) - 136.0) / 8.0).clamp(
+            if compact { 84.0 } else { 96.0 },
+            if compact { 104.0 } else { 124.0 },
+        );
+        let mut modes = div()
+            .flex()
+            .flex_col()
+            .gap(px(if compact { 8.0 } else { 10.0 }));
         for (dual, mode) in [(false, S::MODE_SINGLE), (true, S::MODE_DUAL)] {
             let selected = self.workspace.dual == dual;
             modes = modes.child(
                 div()
                     .id(if dual { "mode-dual" } else { "mode-single" })
-                    .h(px(56.0))
+                    .h(px(if compact { 50.0 } else { 56.0 }))
                     .flex()
                     .items_center()
                     .gap(px(14.0))
@@ -318,11 +325,11 @@ impl GpuiHost {
         let no_devices = catalog_choices.is_empty();
         // Keep both device slots in the centered composition when B is absent.
         let mut devices = div()
-            .h(px(190.0))
+            .h(px(if compact { 168.0 } else { 190.0 }))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(36.0));
+            .gap(px(if compact { 28.0 } else { 36.0 }));
         for side in 0..if self.workspace.dual { 2 } else { 1 } {
             let anchor = device_picker::Anchor::default();
             let name = self.selected.get(side).and_then(|key| {
@@ -385,7 +392,7 @@ impl GpuiHost {
             devices =
                 devices.child(
                     div()
-                        .h(px(77.0))
+                        .h(px(if compact { 70.0 } else { 77.0 }))
                         .flex_shrink_0()
                         .flex()
                         .items_start()
@@ -521,6 +528,10 @@ impl GpuiHost {
                 host.open_performance_window(window, cx);
             }
         }));
+        #[cfg(feature = "ui-restoration-probe")]
+        let next_button = next_button
+            .relative()
+            .child(super::probe::control_bounds(self.probe_bottom.clone()));
         let refresh = div()
             .id("setup-refresh")
             .flex()
@@ -576,8 +587,8 @@ impl GpuiHost {
             .flex()
             .flex_col()
             .px(px(68.0))
-            .pt(px(32.0))
-            .pb(px(20.0))
+            .pt(px(if compact { 20.0 } else { 32.0 }))
+            .pb(px(if compact { 12.0 } else { 20.0 }))
             .bg(rgb(palette.background))
             .text_color(rgb(palette.text))
             .font(design::ui_font())
@@ -603,7 +614,7 @@ impl GpuiHost {
                                 .flex_shrink_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(24.0))
+                                .gap(px(if compact { 18.0 } else { 24.0 }))
                                 .child(setup_label(self.t(S::TEST_MODE), palette))
                                 .child(modes)
                                 .child(
@@ -627,7 +638,7 @@ impl GpuiHost {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(24.0))
+                                .gap(px(if compact { 18.0 } else { 24.0 }))
                                 .child(devices)
                                 .child(
                                     div()
@@ -648,7 +659,7 @@ impl GpuiHost {
             )
             .child(
                 div()
-                    .h(px(64.0))
+                    .h(px(if compact { 56.0 } else { 64.0 }))
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(rgb(palette.hairline))

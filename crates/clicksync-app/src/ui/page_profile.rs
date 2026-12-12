@@ -42,10 +42,13 @@ impl WindowState {
     }
 }
 
-pub(super) fn run(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    run_window(path).map_err(Into::into)
+pub(super) fn run(
+    path: PathBuf,
+    requested: Option<(u32, u32)>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_window(path, requested.unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT))).map_err(Into::into)
 }
-fn run_window(path: PathBuf) -> gpui::Result<()> {
+fn run_window(path: PathBuf, (width, height): (u32, u32)) -> gpui::Result<()> {
     let directory = path
         .parent()
         .ok_or_else(|| anyhow!("integration report directory missing"))?
@@ -78,10 +81,11 @@ fn run_window(path: PathBuf) -> gpui::Result<()> {
             let opened = cx.open_window(
                 WindowOptions {
                     show: true,
-                    ..shell::main_options(Bounds::centered(
-                        None,
-                        size(px(DEFAULT_WIDTH as f32), px(DEFAULT_HEIGHT as f32)),
+                    ..shell::main_options(super::window_geometry::centered_plan(
                         cx,
+                        width,
+                        height,
+                        super::window_geometry::probe_min(),
                     ))
                 },
                 move |window, cx| {
@@ -102,6 +106,19 @@ fn run_window(path: PathBuf) -> gpui::Result<()> {
                     runtime::AppRuntime::bind_driver(&runtime, window, &host, cx);
                     GpuiHost::bind_main_close(window, &host, cx);
                     let handle = window.window_handle();
+                    {
+                        let viewport = window.viewport_size();
+                        report.lock().unwrap()["window"] = json!({
+                            "outer_width": width,
+                            "outer_height": height,
+                            "viewport_width": f32::from(viewport.width),
+                            "viewport_height": f32::from(viewport.height),
+                            "tier": format!(
+                                "{:?}",
+                                super::viewport::Tier::of(f32::from(viewport.height))
+                            ),
+                        });
+                    }
                     let measured = host.clone();
                     window
                         .spawn(cx, async move |cx| {
@@ -558,12 +575,102 @@ async fn exercise(
                 .as_secs_f64()
                 * 1000.0
         });
+        let layout = handle.update(cx, |_, window, cx| {
+            let host = host.read(cx);
+            let viewport = super::viewport::Viewport::of(window);
+            json!({
+                "tier": format!("{:?}", viewport.tier),
+                "viewport_width": f32::from(window.viewport_size().width),
+                "viewport_height": f32::from(window.viewport_size().height),
+                "content_height": viewport.content_height(),
+                "frame_scroll": viewport.page_scrolls(host.surface()),
+            })
+        })?;
+        let chart_controls = handle.update(cx, |_, _, cx| {
+            let host = host.read(cx);
+            host.workspace.chart_window.then(|| {
+                host.workspace
+                    .capture_controls
+                    .iter()
+                    .map(|cell| {
+                        let bounds = cell.get();
+                        json!({
+                            "right": f32::from(bounds.origin.x + bounds.size.width),
+                            "bottom": f32::from(bounds.origin.y + bounds.size.height),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })?;
+        let viewport_width = layout["viewport_width"].as_f64().unwrap_or(0.0);
+        let viewport_height = layout["viewport_height"].as_f64().unwrap_or(0.0);
+        if let Some(controls) = &chart_controls {
+            for control in controls {
+                let bottom = control["bottom"].as_f64().unwrap_or(0.0);
+                let right = control["right"].as_f64().unwrap_or(0.0);
+                ensure!(
+                    bottom <= viewport_height + 0.5,
+                    "{name}: chart control bottom {bottom} exceeds viewport {viewport_height}"
+                );
+                ensure!(
+                    right <= viewport_width + 0.5,
+                    "{name}: chart control right {right} exceeds viewport {viewport_width}"
+                );
+            }
+        }
+        let form_page = matches!(
+            name,
+            "polling" | "performance-setup" | "calibration" | "sensitivity-setup"
+        );
+        let bottom_controls = form_page
+            .then(|| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        let host = host.read(cx);
+                        let viewport = super::viewport::Viewport::of(window);
+                        let surface = host.surface();
+                        let bounds = host.probe_bottom.get();
+                        json!({
+                            "surface": format!("{surface:?}"),
+                            "bottom": f32::from(bounds.origin.y + bounds.size.height),
+                            "right": f32::from(bounds.origin.x + bounds.size.width),
+                            "slab_height": viewport
+                                .content_height()
+                                .max(surface.min_content_height(viewport.tier)),
+                        })
+                    })
+                    .ok()
+            })
+            .flatten();
+        if let Some(controls) = &bottom_controls {
+            let bottom = controls["bottom"].as_f64().unwrap_or(0.0);
+            let right = controls["right"].as_f64().unwrap_or(0.0);
+            let slab = controls["slab_height"].as_f64().unwrap_or(0.0);
+            let slab_window_bottom = f64::from(super::shell::CAPTION_HEIGHT) + slab;
+            ensure!(
+                bottom <= slab_window_bottom + 0.5,
+                "{name}: page content bottom {bottom} exceeds page slab bottom {slab_window_bottom}"
+            );
+            if layout["tier"].as_str() != Some("Tight") {
+                ensure!(
+                    bottom <= viewport_height + 0.5,
+                    "{name}: page content bottom {bottom} exceeds viewport {viewport_height}"
+                );
+                ensure!(
+                    right <= viewport_width + 0.5,
+                    "{name}: page content right {right} exceeds viewport {viewport_width}"
+                );
+            }
+        }
         report.lock().unwrap()["pages"]
             .as_array_mut()
             .unwrap()
             .push(json!({
                 "name": name, "command_to_interactive_observed_ms": interactive.then_some(response_ms),
                 "transition_observed_ms": response_ms,
+                "layout": layout,
+                "chart_controls": chart_controls,
+                "bottom_controls": bottom_controls,
                 "foreground_precondition": precondition,
                 "minimum_generation": minimum_generation, "transition_status": status,
                 "transition_control_error": control_error, "transition_pending_action": pending,
