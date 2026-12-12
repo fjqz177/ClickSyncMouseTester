@@ -1,6 +1,6 @@
 //! Localized strings for plot detail, statistics and file dialogs.
 
-use crate::i18n::{Loc, loc};
+use crate::i18n::{Loc, Locale, loc, tfmt};
 
 pub(crate) const PAUSE_TO_OPEN_DETAIL: Loc = loc(
     "请先暂停采集，再打开图表详情。",
@@ -13,6 +13,7 @@ pub(crate) const RANGE_INVALID: Loc = loc(
 pub(crate) const ENTER_A_VALID_TIME_RANGE: Loc =
     loc("请输入有效的时间范围。", "Enter a valid time range.");
 pub(crate) const DISTRIBUTION: Loc = loc("分布", "Distribution");
+pub(crate) const VIEW_CURVE: Loc = loc("曲线", "Curve");
 
 pub(crate) const LAYER_LINES: Loc = loc("连线", "Lines");
 pub(crate) const LAYER_STEMS: Loc = loc("采样线", "Stems");
@@ -26,6 +27,14 @@ pub(crate) const GROUP_OTHER: Loc = loc("其他指标", "Other metrics");
 pub(crate) const FILE_IMPORT: Loc = loc("导入数据 JSON…", "Import data JSON…");
 pub(crate) const FILE_COMPARE: Loc = loc("导入比较数据 JSON…", "Import comparison JSON…");
 pub(crate) const FILE_EXPORT: Loc = loc("导出完整数据 JSON…", "Export full data JSON…");
+
+pub(crate) fn file_export_named(locale: Locale, name: &str) -> String {
+    tfmt!(
+        locale,
+        "导出完整数据 JSON ({name})…",
+        "Export full data JSON ({name})…"
+    )
+}
 
 pub(crate) fn statistic(kind: clicksync_chart::analysis::detail::StatisticKind) -> Loc {
     use clicksync_chart::analysis::detail::StatisticKind as K;
@@ -84,23 +93,25 @@ pub(crate) const SESSION_TIME: Loc = loc("会话时间", "Session time");
 pub(crate) const FROM: Loc = loc("从", "From");
 pub(crate) const TO: Loc = loc("至", "To");
 pub(crate) const RESET_RANGE: Loc = loc("重置范围", "Reset range");
+pub(crate) const USE_CURRENT_VIEW: Loc = loc("应用当前视野", "Use current view");
 pub(crate) const GAP_TARGET: Loc = loc("缺口目标", "Gap target");
 pub(crate) const SHARE: Loc = loc("占比 %", "Share %");
 pub(crate) const LOCK_BINS: Loc = loc("锁定分箱", "Lock bins");
 pub(crate) const PREPARING_PLOT: Loc = loc("正在准备图表…", "Preparing plot…");
 pub(crate) const LAYERS_VIEW: Loc = loc("图层与视野", "Layers & view");
 pub(crate) const HINT_PAN_ZOOM: Loc = loc(
-    "拖动平移 · 滚轮等比缩放\n双击查看全局\nEsc 返回总览",
-    "Drag to pan · Scroll to zoom equally\nDouble-click for global view\nEsc to overview",
+    "拖动平移 · 滚轮缩放 · 双击复原\nEsc 返回总览",
+    "Drag to pan · Scroll to zoom · Double-click to reset\nEsc to overview",
 );
 pub(crate) const HINT_PAN_ZOOM_AXES: Loc = loc(
-    "拖动平移 · 滚轮缩放\nShift + 滚轮：仅缩放横轴\nCtrl + 滚轮：仅缩放纵轴\n双击查看全局\nEsc 返回总览",
-    "Drag to pan · Scroll to zoom\nShift + scroll: X axis only\nCtrl + scroll: Y axis only\nDouble-click for global view\nEsc to overview",
+    "拖动平移 · 滚轮缩放 · 双击复原\nShift + 拖动：框选范围 · Esc 返回",
+    "Drag to pan · Scroll to zoom · Double-click to reset\nShift + drag: select range · Esc to overview",
 );
 pub(crate) const WINDOW_GAPS: Loc = loc("当前窗口缺口", "Window gaps");
 pub(crate) const GAP_COUNT: Loc = loc("缺口数量", "Gap count");
 pub(crate) const MEAN_INTERVAL: Loc = loc("平均间隔", "Mean interval");
 pub(crate) const STATISTICS: Loc = loc("统计", "Statistics");
+pub(crate) const COPY_SHORT: Loc = loc("复制", "Copy");
 pub(crate) const CALCULATING: Loc = loc("正在计算…", "Calculating…");
 pub(crate) const NO_VALID_SAMPLES_IN_THIS_RANGE: Loc =
     loc("此范围暂无有效样本", "No valid samples in this range");

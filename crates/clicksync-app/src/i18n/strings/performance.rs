@@ -47,14 +47,11 @@ pub(crate) const PAUSE_S: Loc = loc("暂停 · S", "Pause · S");
 pub(crate) const RESUME_S: Loc = loc("继续 · S", "Resume · S");
 pub(crate) const OVERVIEW: Loc = loc("← 总览", "← Overview");
 pub(crate) const SETUP: Loc = loc("设备配置 ↗", "Setup ↗");
-pub(crate) const WORKSPACE: Loc = loc("工作区", "Workspace");
-pub(crate) const OVERVIEW_PLAIN: Loc = loc("总览", "Overview");
-pub(crate) const VIEWS: Loc = loc("视图", "Views");
 pub(crate) const START_RECORDING: Loc = loc("开始记录", "Start recording");
 pub(crate) const START_NEW_RECORDING: Loc = loc("开始新记录", "Start new recording");
 pub(crate) const RESET_RECORDING: Loc = loc("重置记录", "Reset recording");
 pub(crate) const RESET_CONFIRM: Loc = loc("确认清空当前记录？", "Clear this recording?");
-pub(crate) const PAUSE_TO_ANALYZE: Loc = loc("暂停后可查看详情", "Pause to open details");
+pub(crate) const CLEAR_SHORT: Loc = loc("清空", "Clear");
 pub(crate) const EXPLORE_METRICS: Loc = loc("查看指标 ▾", "Explore metrics ▾");
 pub(crate) const IMPORT_EXPORT: Loc = loc("数据导入与导出 ▾", "Import & export ▾");
 pub(crate) const LIVE_CHARTS: Loc = loc("实时图表", "Live charts");
@@ -70,14 +67,6 @@ pub(crate) const VIEW_LATEST: Loc = loc("查看最新结果", "View latest");
 pub(crate) const PROCESSING_FILE: Loc = loc("正在处理文件…", "Processing file…");
 pub(crate) const RIGHT_CLICK_OR_ESC_TO_PAUSE: Loc =
     loc("右键或 Esc 暂停", "Right click or Esc to pause");
-pub(crate) const DOUBLE_CLICK_A_CHART_TO_EXPLORE: Loc =
-    loc("双击图表查看详情", "Double-click a chart to explore");
-pub(crate) const DRAG_TO_PAN_SCROLL_TO_ZOOM: Loc =
-    loc("拖动浏览 · 滚轮缩放", "Drag to pan · Scroll to zoom");
-pub(crate) const CLICK_TRAJECTORY_START: Loc = loc(
-    "点击轨迹开始新记录",
-    "Click the trajectory to start a new capture",
-);
 pub(crate) const NEW_RECORDING_S: Loc = loc("开始新记录 · S", "New recording · S");
 pub(crate) const SELECT_DEVICE: Loc = loc("选择设备", "Select device");
 pub(crate) const REPORTS: Loc = loc("报告", "reports");
@@ -93,6 +82,7 @@ pub(crate) const CLICK_CANVAS_PRESS: Loc = loc(
     "点击画布任意位置或按 S 从中心开始，移动鼠标绘制采样点",
     "Click the canvas or press S to start at the center, then move to draw samples",
 );
+pub(crate) const IMPORT_JSON_SHORT: Loc = loc("导入数据 JSON", "Import data JSON");
 
 pub(crate) const RECORDING_LIMIT_SETUP: Loc = loc(
     "单次录制上限：60 秒或 50 万条（双鼠标合计）。",

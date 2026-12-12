@@ -35,7 +35,6 @@ pub(super) struct ChartLayout {
     pub main_min: f32,
     pub monitor_min: f32,
     pub bottom_row: f32,
-    pub rail_width: f32,
 }
 
 pub(super) struct Viewport {
@@ -72,19 +71,16 @@ impl Viewport {
                 main_min: 360.0,
                 monitor_min: 160.0,
                 bottom_row: 210.0,
-                rail_width: 196.0,
             },
             Tier::Compact => ChartLayout {
                 main_min: 260.0,
                 monitor_min: 120.0,
                 bottom_row: 168.0,
-                rail_width: 184.0,
             },
             Tier::Tight => ChartLayout {
                 main_min: 200.0,
                 monitor_min: 96.0,
                 bottom_row: 140.0,
-                rail_width: 176.0,
             },
         }
     }
@@ -229,6 +225,5 @@ mod tests {
             regular.monitor_min > compact.monitor_min && compact.monitor_min > tight.monitor_min
         );
         assert!(regular.bottom_row > compact.bottom_row && compact.bottom_row > tight.bottom_row);
-        assert!(regular.rail_width > compact.rail_width && compact.rail_width > tight.rail_width);
     }
 }

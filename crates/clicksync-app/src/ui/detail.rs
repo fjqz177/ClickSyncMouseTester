@@ -6,6 +6,24 @@ use std::{collections::hash_map::RandomState, hash::BuildHasher};
 use workspace::compact_button;
 mod statistics;
 
+fn coordinate_to_ms(coord: clicksync_chart::Coordinate) -> f64 {
+    match coord {
+        clicksync_chart::Coordinate::Scalar(v) => v,
+        clicksync_chart::Coordinate::Integer(v) => v as f64,
+        clicksync_chart::Coordinate::Time { ticks, frequency } => {
+            if frequency == 0 {
+                0.0
+            } else {
+                ticks as f64 * 1000.0 / frequency as f64
+            }
+        }
+    }
+}
+
+fn dataset_tag(index: usize) -> &'static str {
+    ["A", "B", "C"][index.min(2)]
+}
+
 fn default_export_filename(mouse_name: &str) -> String {
     let name: String = mouse_name
         .chars()
@@ -515,12 +533,9 @@ impl GpuiHost {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.initialize_detail_editors(window, cx);
-        let narrow = f32::from(window.viewport_size().width) < 1450.0;
-        let inspection = if narrow {
-            div().w(px(0.0)).flex_shrink_0()
-        } else {
-            self.workspace_inspection_readout(cx)
-        };
+        let viewport_width = f32::from(window.viewport_size().width);
+        let stack_inspector = viewport_width < 1200.0;
+        let inspection = self.workspace_inspection_readout(cx);
         let palette = design::Palette::for_theme(self.settings.dark);
         let range = self
             .workspace
@@ -541,31 +556,57 @@ impl GpuiHost {
         self.workspace.detail_editor_context = Some(editor_context);
         let metric = self.workspace.detail.unwrap();
         let histogram = self.workspace.detail_histogram;
-        let (_, label) = METRICS[metric];
+        let supports_histogram = matches!(
+            METRICS[metric].0,
+            clicksync_chart::Metric::Interval
+                | clicksync_chart::Metric::Count(_)
+                | clicksync_chart::Metric::DeltaMagnitude
+        ) && crate::product::secondary_metric(metric, false).is_none();
         let options = self.detail_options(metric);
         let heading = div()
-            .min_h(px(30.0))
+            .min_h(px(26.0))
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .child(
                 div()
                     .font_family(design::DISPLAY_FONT)
-                    .text_size(px(20.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(if histogram {
-                        format!("{} · {}", self.t(label), self.t(S::DISTRIBUTION))
-                    } else {
-                        self.t(label).to_owned()
-                    }),
-            )
-            .child(
-                div()
                     .text_size(px(12.0))
                     .text_color(rgb(palette.muted))
                     .child(crate::chart::labels::Unit::metric(METRICS[metric].0).symbol()),
-            );
+            )
+            .when(supports_histogram, |row| {
+                let mut switcher = div().flex().items_center().gap(px(2.0)).pl(px(2.0));
+                for (as_hist, mode_label) in [
+                    (false, self.t(S::VIEW_CURVE)),
+                    (true, self.t(S::DISTRIBUTION)),
+                ] {
+                    switcher = switcher.child(
+                        compact_button(
+                            format!("detail-mode-{as_hist}"),
+                            mode_label,
+                            palette,
+                            false,
+                            !self.file_busy,
+                        )
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .when(histogram == as_hist, |button| {
+                            button
+                                .bg(rgb(palette.selected))
+                                .text_color(rgb(palette.accent_hover))
+                        })
+                        .on_click(cx.listener(move |host, _, _, cx| {
+                            if host.workspace.detail_histogram != as_hist {
+                                host.open_plot_detail(metric, as_hist);
+                                cx.notify();
+                            }
+                        })),
+                    );
+                }
+                row.child(switcher)
+            });
         let mut display = div().flex().flex_col().gap(px(6.0));
         let mut toolbar = div()
             .flex()
@@ -651,6 +692,31 @@ impl GpuiHost {
                 }
             })),
         );
+        if !histogram && METRICS[metric].0 != clicksync_chart::Metric::Trajectory {
+            let can_use_view =
+                !self.file_busy && !self.lock.locked() && self.analysis_chart().is_some();
+            toolbar = toolbar.child(
+                compact_button(
+                    "detail-use-current-view",
+                    self.t(S::USE_CURRENT_VIEW),
+                    palette,
+                    false,
+                    can_use_view,
+                )
+                .on_click(cx.listener(move |host, _, _, cx| {
+                    if can_use_view && let Some(chart) = host.analysis_chart() {
+                        let vp = chart.borrow().viewport();
+                        let x_min = coordinate_to_ms(vp.origin.x);
+                        let start = x_min.max(0.0);
+                        let end = (x_min + vp.width).max(start);
+                        if end > start {
+                            host.set_analysis_range(start, end);
+                            cx.notify();
+                        }
+                    }
+                })),
+            );
+        }
         if !histogram && metric != 11 {
             for (id, layer, selected) in [
                 (0, S::LAYER_LINES, options.lines),
@@ -830,9 +896,15 @@ impl GpuiHost {
             .id("detail-plot")
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|host, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |host, event: &gpui::MouseDownEvent, _, cx| {
                     if let Some(chart) = host.analysis_chart() {
-                        if event.click_count == 2 {
+                        if event.modifiers.shift
+                            && !histogram
+                            && METRICS[metric].0 != clicksync_chart::Metric::Trajectory
+                        {
+                            let x = f32::from(event.position.x);
+                            host.workspace.range_drag = Some((x, x));
+                        } else if event.click_count == 2 {
                             chart.borrow_mut().fit_trajectory();
                         } else {
                             chart.borrow_mut().drag_start(event.position);
@@ -842,6 +914,15 @@ impl GpuiHost {
                 }),
             )
             .on_mouse_move(cx.listener(|host, event: &gpui::MouseMoveEvent, _, cx| {
+                if let Some((start_x, _)) = host.workspace.range_drag {
+                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        host.workspace.range_drag = Some((start_x, f32::from(event.position.x)));
+                        cx.notify();
+                        return;
+                    } else {
+                        host.workspace.range_drag = None;
+                    }
+                }
                 if let Some(chart) = host.analysis_chart() {
                     if event.pressed_button != Some(gpui::MouseButton::Left) {
                         chart.borrow_mut().drag_end();
@@ -852,6 +933,25 @@ impl GpuiHost {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|host, _, _, cx| {
+                    if let Some((x0, x1)) = host.workspace.range_drag.take()
+                        && (x1 - x0).abs() >= 6.0
+                        && let Some(chart) = host.analysis_chart()
+                    {
+                        let plot = chart.borrow().plot_bounds();
+                        let width = f32::from(plot.size.width);
+                        if width > 1.0 {
+                            let origin_x = f32::from(plot.origin.x);
+                            let f0 = ((x0.min(x1) - origin_x) / width).clamp(0.0, 1.0) as f64;
+                            let f1 = ((x0.max(x1) - origin_x) / width).clamp(0.0, 1.0) as f64;
+                            let vp = chart.borrow().viewport();
+                            let vp_x0 = coordinate_to_ms(vp.origin.x);
+                            let start = (vp_x0 + vp.width * f0).max(0.0);
+                            let end = (vp_x0 + vp.width * f1).max(start);
+                            if end > start {
+                                host.set_analysis_range(start, end);
+                            }
+                        }
+                    }
                     if let Some(chart) = host.analysis_chart() {
                         chart.borrow_mut().drag_end();
                     }
@@ -861,6 +961,7 @@ impl GpuiHost {
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
                 cx.listener(|host, _, _, cx| {
+                    host.workspace.range_drag = None;
                     if let Some(chart) = host.analysis_chart() {
                         chart.borrow_mut().drag_end();
                     }
@@ -878,6 +979,36 @@ impl GpuiHost {
                         .notify_plots(cx);
                 }
             }));
+        if let Some((x0, x1)) = self.workspace.range_drag
+            && let Some(view) = self.analysis_chart()
+        {
+            let plot = view.borrow().plot_bounds();
+            let width = f32::from(plot.size.width);
+            if width > 1.0 {
+                let origin_x = f32::from(plot.origin.x);
+                let canvas_x = self
+                    .workspace
+                    .interaction
+                    .as_ref()
+                    .map(|frame| frame.plot_origin_x(0))
+                    .unwrap_or(origin_x);
+                let gutter_x = (origin_x - canvas_x).max(0.0);
+                let left = (x0.min(x1) - origin_x).clamp(0.0, width);
+                let right = (x0.max(x1) - origin_x).clamp(0.0, width);
+                if right > left {
+                    chart = chart.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(gutter_x + left))
+                            .w(px(right - left))
+                            .bg(rgb(palette.accent))
+                            .opacity(0.18),
+                    );
+                }
+            }
+        }
         chart = chart.when(self.chart.is_none(), |chart| {
             chart.child(
                 div()
@@ -892,18 +1023,20 @@ impl GpuiHost {
         });
         let inspector = div()
             .id("detail-inspector")
-            .w(px(232.0))
             .flex_shrink_0()
-            .h_full()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(22.0))
-            .pl(px(20.0))
+            .gap(px(if stack_inspector { 12.0 } else { 22.0 }))
             .pt(px(8.0))
-            .border_l_1()
             .border_color(rgb(palette.hairline))
-            .child(self.detail_statistics(metric, palette).when(
+            .when(stack_inspector, |panel| {
+                panel.w_full().h(px(220.0)).border_t_1()
+            })
+            .when(!stack_inspector, |panel| {
+                panel.w(px(232.0)).h_full().pl(px(20.0)).border_l_1()
+            })
+            .child(self.detail_statistics(metric, palette, cx).when(
                 options.gaps
                     && !histogram
                     && METRICS[metric].0 != clicksync_chart::Metric::Trajectory,
@@ -941,24 +1074,26 @@ impl GpuiHost {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(2.0))
             .child(
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .items_start()
-                    .gap_x(px(24.0))
+                    .items_center()
+                    .gap_x(px(14.0))
                     .child(heading)
                     .child(self.analysis_legend(metric, cx).flex_1().min_w_0()),
             )
             .child(
                 div()
-                    .min_h(px(40.0))
+                    .min_h(px(34.0))
                     .flex_shrink_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(20.0))
+                    .gap_x(px(20.0))
+                    .gap_y(px(6.0))
                     .child(toolbar.flex_1().min_w_0())
                     .child(inspection),
             )
@@ -981,6 +1116,7 @@ impl GpuiHost {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .when(stack_inspector, |row| row.flex_col())
                     .gap(px(18.0))
                     .child(chart)
                     .child(inspector),
@@ -1094,7 +1230,12 @@ impl GpuiHost {
         panel
     }
 
-    fn detail_statistics(&self, metric: usize, palette: design::Palette) -> gpui::Div {
+    fn detail_statistics(
+        &self,
+        metric: usize,
+        palette: design::Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let group = self.workspace.export_group;
         let result = self
             .analysis_chart()
@@ -1104,35 +1245,135 @@ impl GpuiHost {
             .filter(|result| self.detail_statistics_current(result, metric))
             .and_then(|result| result.datasets.get(group));
         let summary = dataset.and_then(|dataset| dataset.statistics.as_deref());
-        let mut panel = div()
+        let dataset_count = self
+            .workspace
+            .analysis
+            .as_ref()
+            .map_or(0, |a| a.input.datasets.len());
+        let copied = self
+            .workspace
+            .stats_copied_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(1500));
+        let copy_text = summary.and_then(|summary| {
+            if summary.sample_count == 0 {
+                return None;
+            }
+            let parameters = &result.as_ref()?.request.parameters;
+            let (_, metric_label) = METRICS[metric];
+            let device_name = self
+                .workspace
+                .analysis
+                .as_ref()
+                .and_then(|a| a.input.datasets.get(group))
+                .map(|(_, s)| s.metadata().display_name.as_str())
+                .unwrap_or("—");
+            let tag = dataset_tag(group);
+            let mut lines = vec![format!("{} · {tag} {device_name}", self.t(metric_label))];
+            for (label, number) in statistics::rows(
+                summary,
+                dataset?.histogram_statistics,
+                parameters.metric,
+                self.locale(),
+            ) {
+                lines.push(format!("{label}: {number}"));
+            }
+            Some(lines.join("\n"))
+        });
+        let mut header = div()
             .flex()
-            .flex_col()
-            .gap(px(12.0))
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
                 "{}  {}",
                 self.t(S::STATISTICS),
-                ["A", "B", "C"][group.min(2)]
-            )))
-            .child(
-                div()
+                dataset_tag(group)
+            )));
+        let mut controls = div().flex().items_center().gap(px(4.0));
+        if dataset_count > 1 {
+            let mut switcher = div().flex().items_center().gap(px(2.0));
+            for index in 0..dataset_count.min(3) {
+                let selected = group == index;
+                switcher = switcher.child(
+                    compact_button(
+                        format!("stat-group-{index}"),
+                        dataset_tag(index),
+                        palette,
+                        false,
+                        true,
+                    )
                     .h(px(22.0))
-                    .text_size(px(12.0))
-                    .text_color(rgb(palette.muted))
-                    .child(if dataset.is_none() {
-                        self.t(S::CALCULATING)
-                    } else if summary.is_none_or(|summary| summary.sample_count == 0) {
-                        self.t(S::NO_VALID_SAMPLES_IN_THIS_RANGE)
-                    } else if self
-                        .workspace
-                        .analysis
-                        .as_ref()
-                        .is_some_and(|a| a.range.is_some())
-                    {
-                        self.t(S::SELECTED_TIME_RANGE)
+                    .px(px(7.0))
+                    .when(selected, |button| {
+                        button
+                            .bg(rgb(palette.selected))
+                            .text_color(rgb(palette.accent_hover))
+                    })
+                    .on_click(cx.listener(move |host, _, _, cx| {
+                        if host.workspace.export_group != index {
+                            host.workspace.export_group = index;
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            controls = controls.child(switcher);
+        }
+        if let Some(text) = copy_text {
+            controls = controls.child(
+                compact_button(
+                    "stat-copy",
+                    self.t(if copied {
+                        shared::COPIED
                     } else {
-                        self.t(S::FULL_CAPTURE)
+                        S::COPY_SHORT
                     }),
+                    palette,
+                    false,
+                    true,
+                )
+                .h(px(22.0))
+                .px(px(7.0))
+                .text_color(rgb(if copied {
+                    palette.accent_hover
+                } else {
+                    palette.muted
+                }))
+                .on_click(cx.listener(move |host, _, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                    host.workspace.stats_copied_at = Some(std::time::Instant::now());
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(1500))
+                            .await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                    cx.notify();
+                })),
             );
+        }
+        header = header.child(controls);
+        let mut panel = div().flex().flex_col().gap(px(12.0)).child(header).child(
+            div()
+                .h(px(22.0))
+                .text_size(px(12.0))
+                .text_color(rgb(palette.muted))
+                .child(if dataset.is_none() {
+                    self.t(S::CALCULATING)
+                } else if summary.is_none_or(|summary| summary.sample_count == 0) {
+                    self.t(S::NO_VALID_SAMPLES_IN_THIS_RANGE)
+                } else if self
+                    .workspace
+                    .analysis
+                    .as_ref()
+                    .is_some_and(|a| a.range.is_some())
+                {
+                    self.t(S::SELECTED_TIME_RANGE)
+                } else {
+                    self.t(S::FULL_CAPTURE)
+                }),
+        );
         let Some(summary) = summary else { return panel };
         let parameters = &result.as_ref().unwrap().request.parameters;
         for (label, number) in statistics::rows(
@@ -1472,9 +1713,6 @@ impl GpuiHost {
             ("compare", S::FILE_COMPARE),
             ("export", S::FILE_EXPORT),
         ] {
-            if self.workspace.detail.is_some() && action == "import" {
-                continue;
-            }
             let enabled = !self.file_busy
                 && (action != "export"
                     || self.workspace.analysis.as_ref().is_some_and(|analysis| {
@@ -1485,22 +1723,32 @@ impl GpuiHost {
                             .is_some_and(|(_, snapshot)| snapshot.event_count() > 0)
                     }))
                 && (action != "compare" || self.workspace.analysis.is_some());
+            let label = if action == "export" {
+                if let Some(analysis) = &self.workspace.analysis
+                    && let Some((_, snapshot)) =
+                        analysis.input.datasets.get(self.workspace.export_group)
+                {
+                    let tag = dataset_tag(self.workspace.export_group);
+                    S::file_export_named(
+                        self.locale(),
+                        &format!("{tag} · {}", snapshot.metadata().display_name),
+                    )
+                } else {
+                    self.t(caption).to_owned()
+                }
+            } else {
+                self.t(caption).to_owned()
+            };
             items = items.child(
-                compact_button(
-                    format!("dataset-{action}"),
-                    self.t(caption),
-                    palette,
-                    false,
-                    enabled,
-                )
-                .justify_start()
-                .bg(rgb(palette.panel))
-                .on_click(cx.listener(move |host, _, _, cx| {
-                    if enabled {
-                        host.prompt_analysis_file(action, cx);
-                    }
-                    cx.notify();
-                })),
+                compact_button(format!("dataset-{action}"), label, palette, false, enabled)
+                    .justify_start()
+                    .bg(rgb(palette.panel))
+                    .on_click(cx.listener(move |host, _, _, cx| {
+                        if enabled {
+                            host.prompt_analysis_file(action, cx);
+                        }
+                        cx.notify();
+                    })),
             );
         }
         if self.workspace.analysis.is_some() {

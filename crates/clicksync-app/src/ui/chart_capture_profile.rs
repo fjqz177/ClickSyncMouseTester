@@ -509,10 +509,12 @@ async fn profile_live(
     capture(handle, directory, "profile-resumed", report, cx).await?;
     report.lock().unwrap()["resumed_screenshot_ms"] =
         (resumed.elapsed().as_secs_f64() * 1000.0).into();
-    let stop = handle.update(cx, |_, _, cx| {
-        host.read(cx).workspace.capture_controls[1].get().center()
+    handle.update(cx, |_, _, cx| {
+        host.update(cx, |host, cx| {
+            host.capture_command("stop");
+            cx.notify();
+        });
     })?;
-    click(handle, stop, cx).await?;
     wait(
         handle,
         host,

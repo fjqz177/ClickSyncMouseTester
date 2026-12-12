@@ -150,7 +150,35 @@ impl Render for Plot {
                                     } else {
                                         host.t(S::CLICK_CANVAS_PRESS)
                                     }),
-                            ),
+                            )
+                            .when(!host.lock.locked() && !host.file_busy, |col| {
+                                let host_entity = self.host.clone();
+                                col.child(
+                                    div().pt(px(6.0)).child(
+                                        super::compact_button(
+                                            "empty-canvas-import",
+                                            host.t(S::IMPORT_JSON_SHORT),
+                                            palette,
+                                            false,
+                                            true,
+                                        )
+                                        .border_1()
+                                        .border_color(rgb(palette.hairline))
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                let _ = host_entity.update(cx, |host, cx| {
+                                                    host.prompt_analysis_file("import", cx);
+                                                    cx.notify();
+                                                });
+                                            },
+                                        ),
+                                    ),
+                                )
+                            }),
                     ),
             )
         })
@@ -376,6 +404,10 @@ impl Frame {
 
     pub(in crate::ui) fn notify_plot(&self, slot: usize, cx: &mut Context<GpuiHost>) {
         self.plots[slot].update(cx, |_, cx| cx.notify());
+    }
+
+    pub(in crate::ui) fn plot_origin_x(&self, slot: usize) -> f32 {
+        f32::from(self.bounds[slot].get().origin.x)
     }
 
     pub(in crate::ui) fn notify_plots(&self, cx: &mut Context<GpuiHost>) {
