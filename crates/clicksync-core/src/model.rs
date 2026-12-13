@@ -116,6 +116,49 @@ pub struct SessionEvent {
     pub timing_sequence: u64,
 }
 
+impl SessionEvent {
+    /// Destructures every field so adding a field fails to compile until included.
+    pub fn feed_fingerprint(&self, mut feed: impl FnMut(&[u8])) {
+        let Self {
+            raw_delta_x,
+            raw_delta_y,
+            delta_x,
+            delta_y,
+            button_flags,
+            raw_mouse_flags,
+            button_data,
+            extra_information,
+            raw_capture_ticks,
+            raw_relative_ticks,
+            logical_ticks,
+            packet_kind,
+            movement_mode,
+            session_cumulative_x,
+            session_cumulative_y,
+            session_segment_id,
+            capture_sequence,
+            timing_sequence,
+        } = *self;
+        feed(&raw_delta_x.to_le_bytes());
+        feed(&raw_delta_y.to_le_bytes());
+        feed(&delta_x.to_le_bytes());
+        feed(&delta_y.to_le_bytes());
+        feed(&button_flags.to_le_bytes());
+        feed(&raw_mouse_flags.to_le_bytes());
+        feed(&button_data.to_le_bytes());
+        feed(&extra_information.to_le_bytes());
+        feed(&raw_capture_ticks.to_le_bytes());
+        feed(&raw_relative_ticks.to_le_bytes());
+        feed(&logical_ticks.to_le_bytes());
+        feed(&[packet_kind as u8, movement_mode as u8]);
+        feed(&session_cumulative_x.to_le_bytes());
+        feed(&session_cumulative_y.to_le_bytes());
+        feed(&session_segment_id.to_le_bytes());
+        feed(&capture_sequence.to_le_bytes());
+        feed(&timing_sequence.to_le_bytes());
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct SessionSegment {
     pub segment_id: u32,

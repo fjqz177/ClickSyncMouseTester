@@ -828,8 +828,10 @@ impl GpuiHost {
             .bg(rgb(palette.background))
             .text_color(rgb(palette.text))
             .font(design::ui_font())
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::keyboard))
+            .when(!self.custom_chrome, |body| {
+                body.track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::keyboard))
+            })
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|host, _, window, cx| {
@@ -871,11 +873,14 @@ impl GpuiHost {
         cx: &mut Context<Self>,
     ) {
         let target = if pressed { 1.0 } else { 0.0 };
-        self.keys_ui.actions[index].target(
-            target,
-            if pressed { 0.18 } else { 0.28 },
-            Instant::now(),
-        );
+        let duration = if super::motion_preference::reduced() {
+            0.0
+        } else if pressed {
+            0.18
+        } else {
+            0.28
+        };
+        self.keys_ui.actions[index].target(target, duration, Instant::now());
         cx.notify();
     }
 

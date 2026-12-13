@@ -110,6 +110,9 @@ impl CalibrationEngine {
         self.locked = locked;
     }
     pub fn push(&mut self, dx: i32, dy: i32, time_ms: f64) {
+        if !time_ms.is_finite() {
+            return;
+        }
         if dx == 0 && dy == 0 {
             return;
         }

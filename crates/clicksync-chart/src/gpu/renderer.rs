@@ -164,6 +164,7 @@ pub struct Renderer {
     resident: HashMap<BlockKey, Resident>,
     uploads: Vec<UploadSlot>,
     generating: Option<Generation>,
+    completion_query: Option<ID3D11Query>,
     displayed: Option<PublishedChartLayer>,
     readback: Option<Readback>,
     serial: u64,
@@ -281,6 +282,7 @@ impl Renderer {
             resident: HashMap::new(),
             uploads,
             generating: None,
+            completion_query: None,
             displayed: None,
             readback: None,
             serial: 0,
@@ -405,7 +407,10 @@ impl Renderer {
             }));
             self.layers.len() - 1
         };
-        let completion = query(&self.device)?;
+        let completion = match self.completion_query.take() {
+            Some(existing) => existing,
+            None => query(&self.device)?,
+        };
         unsafe {
             context.ClearRenderTargetView(&self.layers[target].view, &[0.0; 4]);
         }
@@ -466,6 +471,7 @@ impl Renderer {
                     target: self.layers[work.target].clone(),
                 };
                 self.displayed = Some(layer.clone());
+                self.completion_query = Some(work.completion);
                 self.report.completed_layers += 1;
                 Ok(Some(layer))
             }
@@ -643,8 +649,9 @@ impl Renderer {
             }
         }
         self.resident.remove(&block.key);
+        let mut resident_bytes = self.report().resident_bytes;
         while self.resident.len() >= self.limits.resident_blocks
-            || self.report().resident_bytes + bytes > self.limits.resident_bytes
+            || resident_bytes + bytes > self.limits.resident_bytes
         {
             let Some(key) = self
                 .resident
@@ -654,7 +661,10 @@ impl Renderer {
             else {
                 return Ok(None);
             };
-            self.resident.remove(&key);
+            if let Some(removed) = self.resident.remove(&key) {
+                resident_bytes =
+                    resident_bytes.saturating_sub(removed.capacity * size_of::<Instance>());
+            }
         }
         let buffer = buffer(&self.device, bytes, D3D11_BIND_VERTEX_BUFFER, false)?;
         update_instances(context, &buffer, 0, &block.instances);
@@ -668,10 +678,8 @@ impl Renderer {
                 last_used: self.serial,
             },
         );
-        self.report.peak_resident_bytes = self
-            .report
-            .peak_resident_bytes
-            .max(self.report().resident_bytes);
+        self.report.peak_resident_bytes =
+            self.report.peak_resident_bytes.max(resident_bytes + bytes);
         Ok(Some(buffer))
     }
 

@@ -219,7 +219,9 @@ impl PollingEngine {
                     .total_cmp(&((rate - *b as f64).abs() / *b as f64))
             })
             .unwrap();
-        let candidate = if (rate - nearest as f64).abs() / nearest as f64 <= 0.015 {
+        // Tolerance covers at least one 300 ms window quantization step so low rates (125 Hz) do not snap off-tier.
+        let tolerance = (nearest as f64 * 0.015).max(1000.0 / WINDOW_MS);
+        let candidate = if (rate - nearest as f64).abs() <= tolerance {
             nearest
         } else {
             rate.round_ties_even() as i32

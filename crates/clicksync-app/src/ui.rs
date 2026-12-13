@@ -1470,7 +1470,7 @@ impl GpuiHost {
     ) {
         let key = event.keystroke.key.as_str();
         if self.menu.visible() {
-            if key == "enter" && !event.is_held && self.menu.interactive() {
+            if matches!(key, "enter" | "escape") && !event.is_held && self.menu.interactive() {
                 self.menu.close(None);
             }
             cx.stop_propagation();
@@ -1538,6 +1538,7 @@ impl GpuiHost {
                     } else {
                         self.capture_command("pause");
                     }
+                    cx.stop_propagation();
                 }
                 "s" if !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
@@ -1559,6 +1560,7 @@ impl GpuiHost {
                         }) && self.imported.is_none();
                         self.capture_command(if resume { "resume" } else { "start" });
                     }
+                    cx.stop_propagation();
                 }
                 "q" if event.keystroke.modifiers.control => {
                     if self.workspace.chart_window {
@@ -1568,6 +1570,7 @@ impl GpuiHost {
                         self.capture_command("stop");
                     }
                     window.remove_window();
+                    cx.stop_propagation();
                 }
                 _ => {}
             }

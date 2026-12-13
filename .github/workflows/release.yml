@@ -30,6 +30,15 @@ jobs:
           "CLICKSYNC_PRODUCT_VERSION=$version" >> $env:GITHUB_ENV
           "VERSION=$version" >> $env:GITHUB_ENV
 
+      - name: Verify dependency pins and GPUI vendor patch
+        shell: pwsh
+        run: |
+          ./scripts/check-pins.ps1
+          ./scripts/gpui-verify.ps1
+
+      - name: Run core tests
+        run: cargo test -p clicksync-core -p clicksync-ipc -p clicksync-capture --locked
+
       - name: Build
         run: cargo build --release -p clicksync-app --locked
 

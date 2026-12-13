@@ -96,17 +96,25 @@ pub(super) fn option(
             palette.background
         }))
         .cursor_pointer()
-        .hover(move |style| style.bg(rgb(palette.hover)))
+        .hover(move |style| {
+            style.bg(rgb(if selected {
+                palette.selected
+            } else {
+                palette.hover
+            }))
+        })
         .active(|style| style.opacity(0.8))
         .child(
             div()
                 .w_full()
+                .truncate()
                 .text_size(px(design::Typography::for_locale(locale).combo))
                 .child(choice.label.clone()),
         )
         .child(
             div()
                 .w_full()
+                .truncate()
                 .text_size(px(11.0))
                 .text_color(rgb(palette.muted))
                 .child(choice.detail.clone()),

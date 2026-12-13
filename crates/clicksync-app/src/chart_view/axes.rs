@@ -80,7 +80,10 @@ impl Cache {
             .vertical_ticks(viewport.origin.y, viewport.height, height)
             .iter()
             .filter(|tick| tick.major)
-            .map(|tick| unit.axis_label(tick.value, viewport.height).len())
+            .map(|tick| {
+                let len = unit.axis_label(tick.value, viewport.height).len();
+                if unit == Unit::Percent { len + 1 } else { len }
+            })
             .max()
             .unwrap_or(4) as f32
             * 7.0
@@ -141,16 +144,12 @@ impl Layout {
                 .collect();
         }
         let mut labels = Vec::new();
-        let mut label = |value: String, mut position: Point<Pixels>, align: f32| {
-            let line = shape_label(value, spec.workspace, spec.dark, window);
-            position.x -= line.width * align;
-            labels.push(Label { line, position });
-        };
         let mut last_label_right = plot.left() - px(6.0);
         for tick in x_ticks.iter().filter(|tick| tick.major) {
             let x = plot.origin.x + plot.size.width * tick.fraction as f32;
             let value = units[0].axis_label(tick.value, viewport.width);
-            let half = px(value.len() as f32 * 3.5);
+            let line = shape_label(value, spec.workspace, spec.dark, window);
+            let half = line.width * 0.5;
             let label_x = x.clamp(
                 plot.left() + half,
                 (plot.right() - half).max(plot.left() + half),
@@ -161,9 +160,17 @@ impl Layout {
                     || label_x + half < plot.right() - px(48.0))
             {
                 last_label_right = label_x + half + px(8.0);
-                label(value, point(label_x, plot.bottom() + px(6.0)), 0.5);
+                labels.push(Label {
+                    line,
+                    position: point(label_x - half, plot.bottom() + px(6.0)),
+                });
             }
         }
+        let mut label = |value: String, mut position: Point<Pixels>, align: f32| {
+            let line = shape_label(value, spec.workspace, spec.dark, window);
+            position.x -= line.width * align;
+            labels.push(Label { line, position });
+        };
         let mut y_ticks = units[1].vertical_ticks(
             viewport.origin.y,
             viewport.height,

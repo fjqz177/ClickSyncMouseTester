@@ -139,6 +139,9 @@ fn robust(pairs: &[Pair]) -> Result<(Fit, [f64; MAX_BINS]), Failure> {
 }
 
 pub(super) fn analyze(a: &[Point], b: &[Point], requested: [f64; 2]) -> Result<Analysis, Failure> {
+    if !requested[0].is_finite() || !requested[1].is_finite() || requested[1] <= requested[0] {
+        return Err(Failure::Unsynchronized);
+    }
     let first = [
         a.first().ok_or(Failure::InsufficientPackets)?.time,
         b.first().ok_or(Failure::InsufficientPackets)?.time,
@@ -152,7 +155,7 @@ pub(super) fn analyze(a: &[Point], b: &[Point], requested: [f64; 2]) -> Result<A
         requested[1].min(last[1]).min(last[0] - f64::from(MAX_LAG)),
     ];
     let overlap = (window[1] - window[0]) / (requested[1] - requested[0]);
-    if overlap < 0.75 {
+    if !overlap.is_finite() || overlap < 0.75 {
         return Err(Failure::Unsynchronized);
     }
     let trim = (window[1] - window[0]) * 0.05;

@@ -603,7 +603,25 @@ impl Render for StartupShell {
                         .child(settings.locale.of(S::PREPARING_DEVICES)),
                 )
             })
-            .when_some(self.error.clone(), |element, error| element.child(error))
+            .when_some(self.error.clone(), |element, error| {
+                let palette = design::Palette::for_theme(settings.dark);
+                element.child(
+                    div()
+                        .absolute()
+                        .bottom(px(20.0))
+                        .left(px(24.0))
+                        .right(px(24.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(palette.panel))
+                        .border_1()
+                        .border_color(rgb(palette.accent))
+                        .text_color(rgb(palette.text))
+                        .text_size(px(13.0))
+                        .child(error),
+                )
+            })
     }
 }
 
@@ -614,7 +632,7 @@ pub(super) fn frame(
     cx: &mut Context<GpuiHost>,
 ) -> Stateful<Div> {
     let palette = design::Palette::for_theme(host.settings.dark);
-    let button = |id: &'static str, label: &'static str, width: f32| {
+    let caption_button = |id: &'static str, label: &'static str, width: f32, enabled: bool| {
         div()
             .id(id)
             .w(px(width))
@@ -622,20 +640,25 @@ pub(super) fn frame(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .hover(move |style| {
-                if id == "window-close" {
-                    style.bg(rgb(0xc42b3b)).text_color(rgb(0xffffff))
-                } else {
-                    style.bg(rgb(palette.hover))
-                }
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |style| {
+                        if id == "window-close" {
+                            style.bg(rgb(0xc42b3b)).text_color(rgb(0xffffff))
+                        } else {
+                            style.bg(rgb(palette.hover))
+                        }
+                    })
+                    .active(|style| style.opacity(0.75))
             })
-            .active(|style| style.opacity(0.75))
             .when(id.starts_with("window-"), |button| {
                 button.child(design::window_icon(label).text_color(rgb(palette.text)))
             })
             .when(!id.starts_with("window-"), |button| button.child(label))
     };
+    let button =
+        |id: &'static str, label: &'static str, width: f32| caption_button(id, label, width, true);
     let header = div()
         .id("window-caption")
         .flex()
@@ -645,7 +668,7 @@ pub(super) fn frame(
         .border_b_1()
         .border_color(rgb(palette.hairline))
         .child(
-            button("navigation-toggle", "☰", 48.0)
+            caption_button("navigation-toggle", "☰", 48.0, host.can_navigate())
                 .bg(rgb(palette.curtain))
                 .text_color(rgb(0xffffff))
                 .opacity(if host.can_navigate() { 1.0 } else { 0.2 })

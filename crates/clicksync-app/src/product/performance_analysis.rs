@@ -107,11 +107,16 @@ pub fn convert_group_range(
 
 pub fn group_identity(snapshot: &SessionSnapshot, cpi: Option<f64>) -> String {
     struct Fingerprint(u64);
-    impl std::io::Write for Fingerprint {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+    impl Fingerprint {
+        fn feed(&mut self, bytes: &[u8]) {
             for byte in bytes {
                 self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
             }
+        }
+    }
+    impl std::io::Write for Fingerprint {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.feed(bytes);
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -130,7 +135,7 @@ pub fn group_identity(snapshot: &SessionSnapshot, cpi: Option<f64>) -> String {
     )
     .expect("serializable session identity");
     for event in snapshot.events() {
-        serde_json::to_writer(&mut hash, &event).expect("serializable report");
+        event.feed_fingerprint(|bytes| hash.feed(bytes));
     }
     format!(
         "{}-{:016x}-{:?}",
@@ -194,11 +199,12 @@ pub fn report_gaps(
         if end <= start {
             continue;
         }
+        let start_ms = start as f64 * 1000.0 / frequency;
         let end_ms = end as f64 * 1000.0 / frequency;
         if range.is_some_and(|(a, b)| end_ms < a || end_ms > b) {
             continue;
         }
-        intervals.push([start as f64 * 1000.0 / frequency, end_ms]);
+        intervals.push([start_ms, end_ms]);
     }
     let mut durations: Vec<_> = intervals.iter().map(|[a, b]| b - a).collect();
     durations.sort_by(f64::total_cmp);

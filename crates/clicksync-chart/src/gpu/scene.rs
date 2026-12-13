@@ -113,9 +113,7 @@ impl PreparedScene {
                     1.0
                 };
                 let offset = if datasets.len() > 1 {
-                    (index as f64 + 0.5) * layout.width / datasets.len() as f64
-                        - layout.width / 2.0
-                        - group_scale * layout.width / 2.0
+                    (index as f64 + 0.5) * layout.width / datasets.len() as f64 - layout.width / 2.0
                 } else {
                     0.0
                 };

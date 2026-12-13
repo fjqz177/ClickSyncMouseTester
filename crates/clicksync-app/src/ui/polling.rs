@@ -800,7 +800,7 @@ impl GpuiHost {
                     .child(
                         div()
                             .relative()
-                            .font_family(design::DISPLAY_FONT)
+                            .font(design::tabular_display_font())
                             .text_size(px(30.0))
                             .line_height(px(38.0))
                             .child(value),
@@ -1209,7 +1209,11 @@ impl GpuiHost {
                     cx.listener(|host, event, window, cx| host.keyboard(event, window, cx)),
                 )
             })
-            .child(left.opacity(self.polling.clear_opacity(Instant::now())))
+            .child(left.opacity(if super::motion_preference::reduced() {
+                1.0
+            } else {
+                self.polling.clear_opacity(Instant::now())
+            }))
             .child(rail)
     }
 }

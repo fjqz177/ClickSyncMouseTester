@@ -75,9 +75,13 @@ pub struct Settings {
     pub cpi: i32,
     pub target_cpi: i32,
     pub performance_b_cpi: i32,
+    #[serde(skip_serializing)]
     pub follow_window_ms: f64,
+    #[serde(skip_serializing)]
     pub monitor_metrics: Vec<usize>,
+    #[serde(skip_serializing)]
     pub trend_ms: f64,
+    #[serde(skip_serializing)]
     pub timing_ms: f64,
     pub mouse_threshold_ms: f64,
     pub key_threshold_ms: f64,
@@ -110,10 +114,17 @@ impl Settings {
         Self::load_from(&Self::path())
     }
     pub fn load_from(path: &std::path::Path) -> Self {
-        let mut settings: Self = std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut settings: Self = match std::fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let backup = path.with_extension("json.bak");
+                    let _ = std::fs::copy(path, backup);
+                    Self::default()
+                }
+            },
+            Err(_) => Self::default(),
+        };
         settings.monitor_metrics = DEFAULT_MONITORS.to_vec();
         settings.validate();
         settings

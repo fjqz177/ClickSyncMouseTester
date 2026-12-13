@@ -94,7 +94,7 @@ impl Palette {
                 accent: 0xb62fff,
                 accent_hover: 0xc34bff,
                 accent_text: 0x050505,
-                hover: 0x101010,
+                hover: 0x16161a,
                 selected: 0x211a4d,
                 curtain: 0x6a21a7,
                 brand: 0x2a0047,

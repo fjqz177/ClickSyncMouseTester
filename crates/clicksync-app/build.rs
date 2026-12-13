@@ -8,7 +8,8 @@ fn main() {
     let version =
         env::var("CLICKSYNC_PRODUCT_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into());
     println!("cargo:rustc-env=CLICKSYNC_DISPLAY_VERSION={version}");
-    let components: Vec<u16> = version
+    let numeric_version = version.split(['-', '+']).next().unwrap_or(&version);
+    let components: Vec<u16> = numeric_version
         .split('.')
         .map(|part| part.parse().expect("numeric Windows version component"))
         .collect();

@@ -49,14 +49,42 @@ Pixel chart_vs(Instance item, uint vertex : SV_VertexID) {
     maximum = min(maximum, clip_rect.zw);
     float2 location = lerp(minimum, max(minimum, maximum), corners[vertex]);
     if (item.kind == 1 || item.kind == 3 || item.kind == 4) {
-        // A thin oriented quad avoids shading the entire bounding box of a diagonal.
+        // Clip the oriented quad to the expanded clip rect to prevent guard-band overflow
+        // at deep zoom, while keeping original endpoints in output.a/b for exact SDF shading.
+        float2 clip_min = clip_rect.xy - margin;
+        float2 clip_max = clip_rect.zw + margin;
         float2 delta = output.b - output.a;
-        float segment_length = length(delta);
-        float2 tangent = segment_length > 0 ? delta / segment_length : float2(1, 0);
-        float2 normal = float2(-tangent.y, tangent.x);
-        float2 corner = corners[vertex];
-        location = output.a + tangent * lerp(-margin, segment_length + margin, corner.x)
-            + normal * lerp(-margin, margin, corner.y);
+        float t0 = 0.0;
+        float t1 = 1.0;
+        bool visible = true;
+        float p[4] = { -delta.x, delta.x, -delta.y, delta.y };
+        float q[4] = {
+            output.a.x - clip_min.x, clip_max.x - output.a.x,
+            output.a.y - clip_min.y, clip_max.y - output.a.y
+        };
+        [unroll]
+        for (int i = 0; i < 4; ++i) {
+            if (p[i] == 0.0) {
+                if (q[i] < 0.0) visible = false;
+            } else {
+                float t = q[i] / p[i];
+                if (p[i] < 0.0) t0 = max(t0, t);
+                else t1 = min(t1, t);
+            }
+        }
+        if (visible && t0 <= t1) {
+            float2 seg_a = output.a + delta * t0;
+            float2 seg_b = output.a + delta * t1;
+            float2 seg_delta = seg_b - seg_a;
+            float segment_length = length(seg_delta);
+            float2 tangent = segment_length > 0 ? seg_delta / segment_length : float2(1, 0);
+            float2 normal = float2(-tangent.y, tangent.x);
+            float2 corner = corners[vertex];
+            location = seg_a + tangent * lerp(-margin, segment_length + margin, corner.x)
+                + normal * lerp(-margin, margin, corner.y);
+        } else {
+            location = clip_rect.xy;
+        }
     }
     output.position = float4(location.x * 2 / extent.x - 1, 1 - location.y * 2 / extent.y, 0, 1);
     return output;

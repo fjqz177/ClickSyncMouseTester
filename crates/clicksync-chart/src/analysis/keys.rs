@@ -33,7 +33,7 @@ impl TimingStatistics {
         self.down_start = None;
     }
     pub fn down(&mut self, timestamp: f64, threshold: f64) -> bool {
-        if self.is_pressed {
+        if self.is_pressed || !timestamp.is_finite() {
             return false;
         }
         self.is_pressed = true;
@@ -41,7 +41,9 @@ impl TimingStatistics {
         let mut double = false;
         if let Some(previous) = self.last_down {
             let interval = timestamp - previous;
-            self.current_down_down_ms = Some(interval);
+            if interval >= 0.0 {
+                self.current_down_down_ms = Some(interval);
+            }
             if interval > 0.2 && interval < 3000.0 {
                 self.minimum_down_down_ms = Some(
                     self.minimum_down_down_ms
@@ -62,9 +64,15 @@ impl TimingStatistics {
         double
     }
     pub fn up(&mut self, timestamp: f64) {
-        if let Some(start) = self.down_start.filter(|v| self.is_pressed && !v.is_nan()) {
+        if !timestamp.is_finite() {
+            self.reset_pressed();
+            return;
+        }
+        if let Some(start) = self.down_start.filter(|v| self.is_pressed && v.is_finite()) {
             let interval = timestamp - start;
-            self.current_down_up_ms = Some(interval);
+            if interval >= 0.0 {
+                self.current_down_up_ms = Some(interval);
+            }
             if interval > 0.2 && interval < 5000.0 {
                 self.minimum_down_up_ms = Some(
                     self.minimum_down_up_ms

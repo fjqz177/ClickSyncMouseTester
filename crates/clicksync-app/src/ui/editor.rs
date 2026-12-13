@@ -215,6 +215,10 @@ impl TextInput {
 
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), cx);
+        } else if event.click_count >= 2 {
+            self.move_to(0, cx);
+            self.select_to(self.content.len(), cx);
+            self.is_selecting = false;
         } else {
             self.move_to(self.index_for_mouse_position(event.position), cx)
         }
@@ -241,7 +245,13 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
+            let cleaned = match self.kind {
+                InputKind::Text => text.replace("\r\n", " ").replace(['\r', '\n'], " "),
+                InputKind::Integer | InputKind::Decimal => {
+                    text.replace(['\r', '\n'], "").trim().to_string()
+                }
+            };
+            self.replace_text_in_range(None, &cleaned, window, cx);
         }
     }
 
@@ -420,6 +430,17 @@ impl EntityInputHandler for TextInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        if self.kind == InputKind::Decimal && new_text.contains('.') {
+            let existing_dots = self.content[0..range.start]
+                .bytes()
+                .chain(self.content[range.end..].bytes())
+                .filter(|&b| b == b'.')
+                .count();
+            let inserted_dots = new_text.bytes().filter(|&b| b == b'.').count();
+            if existing_dots + inserted_dots > 1 {
+                return;
+            }
+        }
 
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
@@ -731,7 +752,7 @@ impl Render for TextInput {
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
-            .cursor(CursorStyle::IBeam)
+            .when(self.enabled, |element| element.cursor(CursorStyle::IBeam))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -770,7 +791,6 @@ impl Render for TextInput {
                     .border_1()
                     .border_color(rgb(self.palette.hairline))
                     .bg(rgb(self.palette.panel))
-                    .text_color(rgb(self.palette.text))
                     .px(px(8.0))
                     .line_height(px(24.0))
                     .text_size(px(if self.content.len() > 4 { 16.0 } else { 20.0 }))
