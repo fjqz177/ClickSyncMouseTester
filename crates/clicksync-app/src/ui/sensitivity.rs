@@ -792,7 +792,12 @@ impl GpuiHost {
         match stage {
             Step::Setup => {
                 let reveal = self.sensitivity.motion.reveal(0.0, 0.25, now);
-                let mut form = div().w(px(480.0)).flex().flex_col().gap(px(20.0));
+                let mut form = div()
+                    .w(px(480.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.0))
+                    .child(label(self.t(S::SETUP_GUIDE), palette.muted, 13.0));
                 for side in 0..2 {
                     let key = self.business_input.bindings[side];
                     let title = key
@@ -919,7 +924,8 @@ impl GpuiHost {
                         button
                             .opacity(1.0)
                             .bg(rgb(palette.hover))
-                            .border_color(rgb(palette.hairline))
+                            .border_1()
+                            .border_color(rgb(palette.muted))
                             .text_color(rgb(palette.muted))
                     })
                     .h(px(44.0))

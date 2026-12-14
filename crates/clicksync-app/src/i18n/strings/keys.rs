@@ -2,6 +2,9 @@
 
 use crate::i18n::{Loc, loc};
 
+/// Decorative English section eyebrow; intentionally stays in English in both locales.
+pub(crate) const SECTION_TITLE: &str = "KEY DETECTION";
+
 pub(crate) const CHOOSE_A_KEY_TO_BEGIN: Loc = loc("选择一个键，开始检测", "Choose a key to begin");
 pub(crate) const PRESS_ANY_KEY_ESC_TO_CANCEL: Loc = loc(
     "按下键盘上的任意键 · Esc 取消",

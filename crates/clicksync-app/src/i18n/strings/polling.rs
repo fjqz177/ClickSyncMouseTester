@@ -89,7 +89,6 @@ pub(crate) const TESTING: Loc = loc("正在测试", "TESTING");
 pub(crate) const START_NEW_TEST: Loc = loc("重新测试", "START NEW TEST");
 pub(crate) const RESUME_TEST: Loc = loc("继续测试", "RESUME TEST");
 pub(crate) const START_TEST: Loc = loc("开始测试", "START TEST");
-pub(crate) const SCAN_DEVICES: Loc = loc("重新扫描", "Scan devices");
 pub(crate) const END_CLEAR: Loc = loc("结束并清空", "End & clear");
 pub(crate) const PAUSE_SHORTCUT: Loc = loc("暂停快捷键", "PAUSE SHORTCUT");
 pub(crate) const OR: Loc = loc("或", "or");

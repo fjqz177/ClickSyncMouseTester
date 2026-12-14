@@ -15,7 +15,6 @@ pub(crate) const MOUSE: Loc = loc("鼠标", "MOUSE");
 pub(crate) const SCROLL_TO_SEE_ALL_DEVICES: Loc =
     loc("滚动查看全部设备", "Scroll to see all devices");
 pub(crate) const OPEN_CHARTS: Loc = loc("进入图表  →", "OPEN CHARTS  →");
-pub(crate) const SCAN_DEVICES: Loc = loc("重新检测设备", "Rescan devices");
 pub(crate) const CONNECT_MOVE_CONTINUE: Loc = loc(
     "连接并移动鼠标后即可继续。",
     "Connect and move a mouse to continue.",

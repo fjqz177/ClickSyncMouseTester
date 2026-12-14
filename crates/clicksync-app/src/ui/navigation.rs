@@ -146,10 +146,15 @@ impl Geometry {
 pub(super) fn geometry(width: f32, height: f32) -> Geometry {
     let guide_x = (width * 0.28).clamp(320.0, 448.0).min(width);
     let inset = (width * 0.12).clamp(72.0, 192.0);
-    let guide_y = HEADER_HEIGHT.min(height);
-    let menu_y = (guide_y + 40.0).min(height);
+    // Tighten chrome margins on shorter viewports so all five menu items fit
+    // without clipping or hidden scrolling while keeping tall viewports unchanged.
+    let vertical_t = ((height - 560.0) / 280.0).clamp(0.0, 1.0);
+    let guide_y = (76.0 + (HEADER_HEIGHT - 76.0) * vertical_t).min(height);
+    let top_gap = 16.0 + (40.0 - 16.0) * vertical_t;
+    let bottom_gap = 20.0 + (68.0 - 20.0) * vertical_t;
+    let menu_y = (guide_y + top_gap).min(height);
     let menu_height =
-        (Page::ALL.len() as f32 * MENU_ITEM_HEIGHT).min((height - menu_y - 68.0).max(1.0));
+        (Page::ALL.len() as f32 * MENU_ITEM_HEIGHT).min((height - menu_y - bottom_gap).max(1.0));
     let menu_x = (guide_x + inset).min(width);
     Geometry {
         width,
@@ -804,9 +809,9 @@ pub(super) fn menu<T: 'static>(
         menu_height,
     } = geometry;
     let ready = motion.accepts_input();
-    // Keep the render scale readable on a short curtain; the items container
-    // already scrolls, so five floor-sized items may exceed its height.
-    let item_height = geometry.item_height().max(MENU_ITEM_HEIGHT * 0.72);
+    // Keep the render scale readable on a short curtain while fitting all five
+    // items on standard desktop viewports; only extreme heights fall back to scroll.
+    let item_height = geometry.item_height().max(MENU_ITEM_HEIGHT * 0.56);
     let item_scale = item_height / MENU_ITEM_HEIGHT;
     let title_scale = MENU_TITLE_SCALE * item_scale;
     let title_height = TITLE_HEIGHT * item_scale;

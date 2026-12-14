@@ -2,6 +2,9 @@
 
 use crate::i18n::{Loc, Locale, loc, tfmt};
 
+/// Decorative English section eyebrow; intentionally stays in English in both locales.
+pub(crate) const SECTION_TITLE: &str = "ANGLE CALIBRATION";
+
 pub(crate) const MOUSE_DISCONNECTED: Loc = loc(
     "当前鼠标已断开；点击继续，同一鼠标保留测量，更换鼠标将重新计数。",
     "Mouse disconnected. Click to resume; the same mouse retains its measurement, a different mouse starts fresh.",

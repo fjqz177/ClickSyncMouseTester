@@ -2,6 +2,10 @@
 
 use crate::i18n::{Loc, loc};
 
+pub(crate) const SETUP_GUIDE: Loc = loc(
+    "绑定两只鼠标并填写目标 DPI，下一步同步滑动测算推荐值。",
+    "Bind both mice and enter target DPI, then move them together to calculate.",
+);
 pub(crate) const CHECKING: Loc = loc("正在检测…", "Checking…");
 pub(crate) const WAITING: Loc = loc("等待移动…", "Waiting…");
 pub(crate) const UNBIND: Loc = loc("解除绑定", "Unbind");

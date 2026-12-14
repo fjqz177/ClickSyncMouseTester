@@ -270,7 +270,14 @@ impl GpuiHost {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .font_family(design::DISPLAY_FONT)
+                            .text_size(px(11.0))
+                            .text_color(rgb(palette.muted))
+                            .child(S::SECTION_TITLE),
+                    )
                     .child(
                         div()
                             .text_size(px(26.0))

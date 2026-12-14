@@ -97,6 +97,85 @@ enum KeyStatus {
     Up,
 }
 
+#[derive(Clone, Copy)]
+struct KeysLayout {
+    inset: f32,
+    page_py: f32,
+    page_gap: f32,
+    cards_height: f32,
+    card_py: f32,
+    count_py: f32,
+    count_size: f32,
+    threshold_py: f32,
+    wheel_p: f32,
+    wheel_gap: f32,
+    custom_p: f32,
+    custom_gap: f32,
+    custom_side_gap: f32,
+    custom_key_min_h: f32,
+    bottom_min_h: f32,
+}
+
+impl KeysLayout {
+    fn for_height(viewport_height: f32) -> Self {
+        if viewport_height < 720.0 {
+            Self {
+                inset: 24.0,
+                page_py: 10.0,
+                page_gap: 8.0,
+                cards_height: 278.0,
+                card_py: 10.0,
+                count_py: 2.0,
+                count_size: 30.0,
+                threshold_py: 10.0,
+                wheel_p: 12.0,
+                wheel_gap: 4.0,
+                custom_p: 16.0,
+                custom_gap: 18.0,
+                custom_side_gap: 8.0,
+                custom_key_min_h: 64.0,
+                bottom_min_h: 204.0,
+            }
+        } else if viewport_height < 850.0 {
+            Self {
+                inset: 24.0,
+                page_py: 20.0,
+                page_gap: 14.0,
+                cards_height: 320.0,
+                card_py: 16.0,
+                count_py: 6.0,
+                count_size: 36.0,
+                threshold_py: 14.0,
+                wheel_p: 16.0,
+                wheel_gap: 8.0,
+                custom_p: 24.0,
+                custom_gap: 28.0,
+                custom_side_gap: 14.0,
+                custom_key_min_h: 94.0,
+                bottom_min_h: 280.0,
+            }
+        } else {
+            Self {
+                inset: 40.0,
+                page_py: 30.0,
+                page_gap: 14.0,
+                cards_height: 352.0,
+                card_py: 16.0,
+                count_py: 6.0,
+                count_size: 42.0,
+                threshold_py: 14.0,
+                wheel_p: 16.0,
+                wheel_gap: 8.0,
+                custom_p: 24.0,
+                custom_gap: 28.0,
+                custom_side_gap: 14.0,
+                custom_key_min_h: 94.0,
+                bottom_min_h: 280.0,
+            }
+        }
+    }
+}
+
 pub(super) struct KeysPage {
     press: [Feedback; 6],
     actions: [Feedback; 3],
@@ -409,14 +488,13 @@ impl GpuiHost {
     ) -> Stateful<Div> {
         let palette = design::Palette::for_theme(self.settings.dark);
         let now = Instant::now();
-        let compact = f32::from(window.viewport_size().height) < 850.0;
-        let inset = if compact { 24.0 } else { 40.0 };
+        let layout = KeysLayout::for_height(f32::from(window.viewport_size().height));
         let mut animated = false;
         let mut cards = div()
             .grid()
             .grid_cols(5)
             .gap(px(12.0))
-            .h(px(if compact { 320.0 } else { 352.0 }))
+            .h(px(layout.cards_height))
             .flex_shrink_0();
         for (index, caption) in [
             (0, S::BUTTON_LEFT),
@@ -447,7 +525,7 @@ impl GpuiHost {
                     ))
                     .bg(tint(palette.panel, palette.selected, pressure))
                     .px(px(18.0))
-                    .py(px(16.0))
+                    .py(px(layout.card_py))
                     .flex()
                     .flex_col()
                     .justify_between()
@@ -480,11 +558,11 @@ impl GpuiHost {
                             .flex_col()
                             .items_center()
                             .gap(px(2.0))
-                            .py(px(6.0))
+                            .py(px(layout.count_py))
                             .child(number(
                                 stats.double_click_count.to_string(),
                                 if double { palette.accent } else { palette.text },
-                                if compact { 36.0 } else { 42.0 },
+                                layout.count_size,
                             ))
                             .child(label(self.t(S::DOUBLE_CLICKS), palette.muted, 12.0)),
                     )
@@ -524,7 +602,7 @@ impl GpuiHost {
             }));
         let threshold = panel(palette, 14.0)
             .px(px(20.0))
-            .py(px(14.0))
+            .py(px(layout.threshold_py))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -561,11 +639,11 @@ impl GpuiHost {
 
         let mut wheel = panel(palette, 14.0)
             .w(px(156.0))
-            .p(px(16.0))
+            .p(px(layout.wheel_p))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(layout.wheel_gap))
             .child(
                 label(self.t(S::SCROLL_WHEEL), palette.text, 14.0)
                     .font_weight(FontWeight::SEMIBOLD),
@@ -715,10 +793,10 @@ impl GpuiHost {
         let custom = panel(palette, 14.0)
             .flex_1()
             .min_w_0()
-            .p(px(24.0))
+            .p(px(layout.custom_p))
             .flex()
             .items_center()
-            .gap(px(28.0))
+            .gap(px(layout.custom_gap))
             .child(
                 div()
                     .w(px(248.0))
@@ -731,7 +809,7 @@ impl GpuiHost {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .gap(px(14.0))
+                    .gap(px(layout.custom_side_gap))
                     .child(
                         label(self.t(S::CUSTOM_KEY_DETECTION), palette.text, 16.0)
                             .text_center()
@@ -742,7 +820,7 @@ impl GpuiHost {
                             .relative()
                             .top(px(offset))
                             .w_full()
-                            .min_h(px(94.0))
+                            .min_h(px(layout.custom_key_min_h))
                             .flex()
                             .flex_col()
                             .items_center()
@@ -849,19 +927,27 @@ impl GpuiHost {
                     cx.notify();
                 }),
             )
-            .px(px(inset))
-            .py(px(if compact { 20.0 } else { 30.0 }))
+            .px(px(layout.inset))
+            .py(px(layout.page_py))
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(px(layout.page_gap))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(design::DISPLAY_FONT)
+                    .text_size(px(11.0))
+                    .text_color(rgb(palette.muted))
+                    .child(S::SECTION_TITLE),
+            )
             .child(cards)
             .child(threshold)
             .child(
                 div()
                     .flex()
-                    .gap(px(14.0))
+                    .gap(px(layout.page_gap))
                     .flex_1()
-                    .min_h(px(280.0))
+                    .min_h(px(layout.bottom_min_h))
                     .flex_shrink_0()
                     .child(wheel)
                     .child(custom),

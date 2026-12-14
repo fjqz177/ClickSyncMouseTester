@@ -1066,7 +1066,7 @@ impl GpuiHost {
                                     .text_color(rgb(palette.accent))
                                     .child("+"),
                             )
-                            .child(self.t(S::SCAN_DEVICES))
+                            .child(self.t(crate::i18n::strings::shared::SCAN_DEVICES))
                             .on_click(cx.listener(|host, _, _, cx| {
                                 host.refresh_polling_devices();
                                 cx.notify();

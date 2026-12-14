@@ -562,7 +562,7 @@ impl GpuiHost {
                     .text_color(rgb(palette.accent))
                     .child("+"),
             )
-            .child(self.t(S::SCAN_DEVICES))
+            .child(self.t(crate::i18n::strings::shared::SCAN_DEVICES))
             .on_click(cx.listener(move |host, _, _, cx| {
                 if !pending
                     && let Err(error) = host.runtime.borrow_mut().enqueue_control(

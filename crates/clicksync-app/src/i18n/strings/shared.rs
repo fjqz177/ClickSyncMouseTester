@@ -10,17 +10,14 @@ pub(crate) const ENTER_POSITIVE_NUMBER: Loc = loc(
     "请输入有效的正数；DPI 必须为整数",
     "Enter a positive number; DPI must be an integer",
 );
-pub(crate) const DARK_LIGHT: Loc = loc("深色 / 浅色", "DARK / LIGHT");
-pub(crate) const LIGHT_DARK: Loc = loc("浅色 / 深色", "LIGHT / DARK");
+pub(crate) const THEME_LIGHT: Loc = loc("浅色", "LIGHT");
+pub(crate) const THEME_DARK: Loc = loc("深色", "DARK");
+pub(crate) const SCAN_DEVICES: Loc = loc("重新扫描设备", "Rescan devices");
 pub(crate) const END: Loc = loc("结束", "End");
 
 pub(crate) const SELECT_MOUSE: Loc = loc("选择鼠标", "Select mouse");
 pub(crate) const MOVEMENT_NOT_OBSERVED: Loc = loc("待确认运动", "Movement not yet observed");
 pub(crate) const PREPARING_DEVICES: Loc = loc("正在准备设备…", "Preparing devices…");
-
-/// Toggle labels name both languages, so they read the same in either one.
-pub(crate) const LANGUAGE_WHILE_ENGLISH: &str = "EN / 简中";
-pub(crate) const LANGUAGE_WHILE_CHINESE: &str = "简中 / EN";
 
 /// Phrases more than one surface shows. `guard::one_phrase_lives_in_one_module`
 /// keeps them from being redefined per page.

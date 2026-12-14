@@ -678,6 +678,37 @@ pub(super) fn frame(
     };
     let button =
         |id: &'static str, label: &'static str, width: f32| caption_button(id, label, width, true);
+    let segmented_toggle = |id: &'static str,
+                            width: f32,
+                            left: &'static str,
+                            right: &'static str,
+                            left_active: bool| {
+        let item = |text: &'static str, active: bool| {
+            div()
+                .py(px(2.0))
+                .text_color(rgb(if active { palette.text } else { palette.muted }))
+                .when(active, |el| {
+                    el.border_b_2().border_color(rgb(palette.accent))
+                })
+                .child(text)
+        };
+        div()
+            .id(id)
+            .w(px(width))
+            .h(px(CAPTION_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(5.0))
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .window_control_area(gpui::WindowControlArea::Client)
+            .hover(move |style| style.bg(rgb(palette.hover)))
+            .active(|style| style.opacity(0.75))
+            .child(item(left, left_active))
+            .child(div().text_color(rgb(palette.muted)).child("/"))
+            .child(item(right, !left_active))
+    };
     let header = div()
         .id("window-caption")
         .flex()
@@ -761,14 +792,12 @@ pub(super) fn frame(
                 ),
         )
         .child(
-            button(
+            segmented_toggle(
                 "header-language",
-                if host.settings.locale == Locale::En {
-                    S::LANGUAGE_WHILE_ENGLISH
-                } else {
-                    S::LANGUAGE_WHILE_CHINESE
-                },
                 105.0,
+                S::MENU_CHINESE,
+                S::MENU_ENGLISH,
+                host.settings.locale == Locale::Zh,
             )
             .on_click(cx.listener(|host, _, _, cx| {
                 host.settings.locale = host.settings.locale.toggled();
@@ -783,14 +812,12 @@ pub(super) fn frame(
             })),
         )
         .child(
-            button(
+            segmented_toggle(
                 "header-theme",
-                if host.settings.dark {
-                    host.t(S::DARK_LIGHT)
-                } else {
-                    host.t(S::LIGHT_DARK)
-                },
                 132.0,
+                host.t(S::THEME_LIGHT),
+                host.t(S::THEME_DARK),
+                !host.settings.dark,
             )
             .on_click(cx.listener(|host, _, _, cx| {
                 host.settings.dark = !host.settings.dark;
