@@ -21,6 +21,8 @@ actions!(
         SelectAll,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
         ShowCharacterPalette,
         Paste,
         Cut,
@@ -139,6 +141,8 @@ impl TextInput {
             KeyBinding::new("shift-right", SelectRight, Some("TextInput")),
             KeyBinding::new("home", Home, Some("TextInput")),
             KeyBinding::new("end", End, Some("TextInput")),
+            KeyBinding::new("shift-home", SelectHome, Some("TextInput")),
+            KeyBinding::new("shift-end", SelectEnd, Some("TextInput")),
             KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
             KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
             KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
@@ -187,7 +191,18 @@ impl TextInput {
         self.move_to(self.content.len(), cx);
     }
 
+    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), cx);
+    }
+
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.previous_boundary(self.cursor_offset()), cx)
         }
@@ -195,6 +210,9 @@ impl TextInput {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.next_boundary(self.cursor_offset()), cx)
         }
@@ -244,12 +262,21 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let cleaned = match self.kind {
                 InputKind::Text => text.replace("\r\n", " ").replace(['\r', '\n'], " "),
-                InputKind::Integer | InputKind::Decimal => {
-                    text.replace(['\r', '\n'], "").trim().to_string()
-                }
+                InputKind::Integer => text
+                    .replace(['\r', '\n', ',', '_', ' '], "")
+                    .trim()
+                    .to_string(),
+                InputKind::Decimal => text
+                    .replace(['\r', '\n', ',', '_', ' '], "")
+                    .replace(['。', '．'], ".")
+                    .trim()
+                    .to_string(),
             };
             self.replace_text_in_range(None, &cleaned, window, cx);
         }
@@ -720,7 +747,9 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
+        if focus_handle.is_focused(window)
+            && let Some(selection) = prepaint.selection.take()
+        {
             window.paint_quad(selection)
         }
         let line = prepaint.line.take().unwrap();
@@ -762,6 +791,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))

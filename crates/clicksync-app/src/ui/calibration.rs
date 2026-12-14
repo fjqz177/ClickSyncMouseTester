@@ -156,6 +156,17 @@ impl GpuiHost {
         }
         false
     }
+    fn can_reset_calibration(&self) -> bool {
+        self.runtime.borrow().pending_action().is_none()
+            && (self.lock.locked()
+                || self
+                    .calibration
+                    .frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.has_data)
+                || self.calibration.disconnected)
+    }
+
     pub(super) fn reset_calibration(&mut self) {
         self.lock.release();
         self.runtime.borrow_mut().cancel_motion();
@@ -330,17 +341,10 @@ impl GpuiHost {
                             palette,
                             self.settings.locale,
                             false,
-                            frame.as_ref().is_some_and(|frame| frame.has_data)
-                                || self.lock.locked(),
+                            self.can_reset_calibration(),
                         )
                         .on_click(cx.listener(|host, _, _, cx| {
-                            if host.lock.locked()
-                                || host
-                                    .calibration
-                                    .frame
-                                    .as_ref()
-                                    .is_some_and(|frame| frame.has_data)
-                            {
+                            if host.can_reset_calibration() {
                                 host.reset_calibration();
                                 cx.notify();
                             }

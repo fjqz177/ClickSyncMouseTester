@@ -430,7 +430,7 @@ impl GpuiHost {
     pub(super) fn sensitivity_status(
         &mut self,
         status: &crate::backend::AppStatus,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> bool {
         if status.generation < self.page_generation {
             return false;
@@ -443,12 +443,6 @@ impl GpuiHost {
                 self.business_input.bindings[side] = None;
                 self.sensitivity.disconnected[side] = true;
                 self.sensitivity.binding_issues[side] = None;
-                if side == 1 {
-                    self.sensitivity.target_dpi.clear();
-                    if let Some(editor) = &self.sensitivity.editor {
-                        editor.update(cx, |field, cx| field.set_value("", cx));
-                    }
-                }
                 disconnected = true;
             }
         }
@@ -1064,6 +1058,7 @@ impl GpuiHost {
                         div()
                             .relative()
                             .mt(px(6.0))
+                            .min_h(px(82.0))
                             .flex()
                             .items_end()
                             .gap(px(8.0))

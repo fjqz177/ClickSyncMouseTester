@@ -698,8 +698,8 @@ pub(super) fn preferred_brand(runtime: &runtime::AppRuntime, selected: &[u32]) -
 pub(super) enum Action {
     Close,
     Select(Page),
-    Language,
-    Theme,
+    SetLocale(Locale),
+    SetTheme(bool),
     Github,
     Hover(usize, bool),
     Press(Option<Page>),
@@ -879,6 +879,8 @@ pub(super) fn menu<T: 'static>(
                         .flex_shrink_0()
                         .cursor_pointer()
                         .window_control_area(gpui::WindowControlArea::Client)
+                        .hover(|style| style.opacity(0.7))
+                        .active(|style| style.opacity(0.5))
                         .on_click(cx.listener(move |owner, _, window, cx| {
                             if ready {
                                 dispatch(owner, Action::Github, window, cx);
@@ -901,28 +903,28 @@ pub(super) fn menu<T: 'static>(
             "menu-zh",
             shared::MENU_CHINESE,
             settings.locale == Locale::Zh,
-            Action::Language,
+            Action::SetLocale(Locale::Zh),
         ),
         (
             1,
             "menu-en",
             shared::MENU_ENGLISH,
             settings.locale == Locale::En,
-            Action::Language,
+            Action::SetLocale(Locale::En),
         ),
         (
             2,
             "menu-light",
             shared::MENU_LIGHT,
             !settings.dark,
-            Action::Theme,
+            Action::SetTheme(false),
         ),
         (
             3,
             "menu-dark",
             shared::MENU_DARK,
             settings.dark,
-            Action::Theme,
+            Action::SetTheme(true),
         ),
     ] {
         if index == 1 || index == 3 {

@@ -958,7 +958,7 @@ impl GpuiHost {
             self.t(S::CLEAR_SHORT),
             palette,
             false,
-            !pending && !locked,
+            reset_enabled,
         )
         .text_color(rgb(palette.muted))
         .when(self.workspace.more_menu, |button| {
@@ -971,8 +971,11 @@ impl GpuiHost {
                 .child(probe::control_bounds(self.workspace.more_control.clone()));
             button
         })
-        .on_click(cx.listener(|host, _, _, cx| {
-            if host.runtime.borrow().pending_action().is_none() && !host.lock.locked() {
+        .on_click(cx.listener(move |host, _, _, cx| {
+            if reset_enabled
+                && host.runtime.borrow().pending_action().is_none()
+                && !host.lock.locked()
+            {
                 host.workspace.more_menu = !host.workspace.more_menu;
                 host.workspace.detail_menu = false;
                 host.workspace.data_menu = false;
@@ -1074,16 +1077,22 @@ impl GpuiHost {
         });
         let actions = actions.child(more_button);
         let actions = actions.window_control_area(gpui::WindowControlArea::Client);
-        let exit = compact_button("chart-exit", self.t(S::SETUP), palette, false, !pending)
-            .text_color(rgb(palette.muted))
-            .window_control_area(gpui::WindowControlArea::Client)
-            .on_click(cx.listener(|host, _, window, cx| {
-                if host.runtime.borrow().pending_action().is_some() {
-                    return;
-                }
-                host.return_to_performance_setup(window, cx);
-                window.remove_window();
-            }));
+        let exit = compact_button(
+            "chart-exit",
+            self.t(S::SETUP),
+            palette,
+            false,
+            !pending && !locked,
+        )
+        .text_color(rgb(palette.muted))
+        .window_control_area(gpui::WindowControlArea::Client)
+        .on_click(cx.listener(|host, _, window, cx| {
+            if host.runtime.borrow().pending_action().is_some() || host.lock.locked() {
+                return;
+            }
+            host.return_to_performance_setup(window, cx);
+            window.remove_window();
+        }));
         let back_overview = detail.then(|| {
             compact_button(
                 "chart-back-overview",
@@ -1930,7 +1939,7 @@ impl GpuiHost {
                 .min_h_0()
                 .min_w_0()
                 .gap(px(4.0))
-                .child(self.analysis_header(11, main_width > 1100.0, cx))
+                .child(self.analysis_header(11, main_width > 860.0, cx))
                 .child(plots)
         };
         let (opacity, animating) = self.workspace.motion.advance(std::time::Instant::now());
@@ -2587,11 +2596,8 @@ fn limit_notice(text: String, color: u32) -> gpui::Div {
 
 /// Remaining time as whole seconds; the limit is enforced by the owner, not here.
 fn clock_text(remaining_ms: u64) -> String {
-    format!(
-        "{:02}:{:02}",
-        remaining_ms / 60_000,
-        remaining_ms / 1_000 % 60
-    )
+    let secs = remaining_ms.div_ceil(1_000);
+    format!("{:02}:{:02}", secs / 60, secs % 60)
 }
 
 fn compact_count(count: usize) -> String {
@@ -2950,8 +2956,10 @@ mod capture_banner_tests {
     #[test]
     fn limit_countdown_formats_whole_seconds_and_compact_counts() {
         assert_eq!(clock_text(0), "00:00");
+        assert_eq!(clock_text(1), "00:01");
         assert_eq!(clock_text(42_000), "00:42");
-        assert_eq!(clock_text(59_999), "00:59");
+        assert_eq!(clock_text(59_000), "00:59");
+        assert_eq!(clock_text(59_999), "01:00");
         assert_eq!(clock_text(60_000), "01:00");
         assert_eq!(compact_count(0), "0");
         assert_eq!(compact_count(999), "999");

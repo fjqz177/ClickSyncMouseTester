@@ -861,8 +861,8 @@ impl ChartView {
             axes = [true, true];
         } else if shift_key != control {
             axes = [shift_key, control];
-        } else if axes == [true, true] && !shift_key && self.is_time_plot() {
-            // A time zoom never silently switches to a different physical quantity.
+        } else if axes == [true, true] && !shift_key {
+            // Default wheel zoom on time and histogram plots zooms X only so histogram bars stay anchored at y = 0.
             axes = [true, false];
         }
         let mut width = self.viewport.width;
@@ -874,7 +874,9 @@ impl ChartView {
             height = (height * factor).clamp(0.0001, 1e15);
         }
         if self.trajectory {
-            let ratio = (width / self.viewport.width).max(height / self.viewport.height);
+            let rx = width / self.viewport.width;
+            let ry = height / self.viewport.height;
+            let ratio = if factor > 1.0 { rx.min(ry) } else { rx.max(ry) };
             width = self.viewport.width * ratio;
             height = self.viewport.height * ratio;
         }

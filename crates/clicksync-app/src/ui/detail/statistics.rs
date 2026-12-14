@@ -32,9 +32,14 @@ fn value(
     };
     let text = match value {
         clicksync_chart::analysis::detail::StatisticValue::Integer(value) => value.to_string(),
-        clicksync_chart::analysis::detail::StatisticValue::Scalar(value) => display
-            .unwrap_or(Unit::Count)
-            .readout(Coordinate::Scalar(value)),
+        clicksync_chart::analysis::detail::StatisticValue::Scalar(value) => {
+            if !value.is_finite() {
+                return "—".into();
+            }
+            display
+                .unwrap_or(Unit::Count)
+                .readout(Coordinate::Scalar(value))
+        }
     };
     if symbol.is_empty() {
         text

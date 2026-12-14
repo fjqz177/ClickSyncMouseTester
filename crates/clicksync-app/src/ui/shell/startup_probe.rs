@@ -44,7 +44,11 @@ pub(in crate::ui) fn run(path: PathBuf) -> Result<(), Box<dyn std::error::Error>
                         if shell.runtime.is_none() {
                             loading_presentations = loading_presentations.max(window.windows_presentation_count());
                             if !queued && loading_presentations > 0 {
-                                shell.menu_action(navigation::Action::Language, window, cx);
+                                shell.menu_action(
+                                    navigation::Action::SetLocale(shell.settings.locale.toggled()),
+                                    window,
+                                    cx,
+                                );
                                 shell.handoff(Page::Performance, window, cx);
                                 queued = true;
                             }

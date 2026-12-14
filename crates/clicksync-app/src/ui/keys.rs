@@ -5,6 +5,9 @@ use clicksync_chart::analysis::keys::TimingStatistics;
 use gpui::{Div, FontWeight, SharedString, Stateful};
 use std::time::Instant;
 
+const VK_LWIN: u16 = 0x5b;
+const VK_RWIN: u16 = 0x5c;
+
 struct Feedback {
     from: f32,
     velocity: f32,
@@ -151,6 +154,9 @@ impl KeysPage {
         for action in &mut self.actions {
             *action = Feedback::new(0.0);
         }
+    }
+    pub(super) fn cancel_picking(&mut self) {
+        self.status = KeyStatus::Cancelled;
     }
     fn reset_measurement_feedback(&mut self) {
         for press in &mut self.press {
@@ -325,6 +331,9 @@ impl GpuiHost {
         text_entry: bool,
     ) {
         let picking = self.keys.picking;
+        if picking && down && matches!(key.virtual_key, VK_LWIN | VK_RWIN) {
+            return;
+        }
         let before = (
             self.keys.custom.down_count,
             self.keys.custom.up_count,

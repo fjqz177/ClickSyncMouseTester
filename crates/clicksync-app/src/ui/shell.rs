@@ -516,15 +516,19 @@ impl StartupShell {
         match action {
             navigation::Action::Close => self.handoff(Page::Polling, window, cx),
             navigation::Action::Select(page) => self.handoff(page, window, cx),
-            navigation::Action::Language | navigation::Action::Theme
+            navigation::Action::SetLocale(_) | navigation::Action::SetTheme(_)
                 if self.menu.accepts_input() =>
             {
-                if matches!(action, navigation::Action::Language) {
-                    self.settings.locale = self.settings.locale.toggled();
-                    self.preference_edits[0] = true;
-                } else {
-                    self.settings.dark = !self.settings.dark;
-                    self.preference_edits[1] = true;
+                match action {
+                    navigation::Action::SetLocale(locale) if self.settings.locale != locale => {
+                        self.settings.locale = locale;
+                        self.preference_edits[0] = true;
+                    }
+                    navigation::Action::SetTheme(dark) if self.settings.dark != dark => {
+                        self.settings.dark = dark;
+                        self.preference_edits[1] = true;
+                    }
+                    _ => return,
                 }
                 if let Some(runtime) = &self.runtime {
                     runtime
@@ -579,7 +583,9 @@ impl Render for StartupShell {
             .track_focus(&self.focus)
             .on_key_down(
                 cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
-                    if !event.is_held && event.keystroke.key == "enter" && shell.menu.interactive()
+                    if !event.is_held
+                        && event.keystroke.key == "enter"
+                        && shell.menu.accepts_input()
                     {
                         shell.handoff(Page::Polling, window, cx);
                     }
@@ -600,6 +606,10 @@ impl Render for StartupShell {
                         .absolute()
                         .bottom(px(20.0))
                         .left(px(24.0))
+                        .font(design::ui_font())
+                        .text_size(px(13.0))
+                        .text_color(rgb(0xffffff))
+                        .opacity(0.85)
                         .child(settings.locale.of(S::PREPARING_DEVICES)),
                 )
             })
@@ -635,6 +645,7 @@ pub(super) fn frame(
     let caption_button = |id: &'static str, label: &'static str, width: f32, enabled: bool| {
         div()
             .id(id)
+            .group(id)
             .w(px(width))
             .h(px(CAPTION_HEIGHT))
             .flex()
@@ -646,6 +657,8 @@ pub(super) fn frame(
                     .hover(move |style| {
                         if id == "window-close" {
                             style.bg(rgb(0xc42b3b)).text_color(rgb(0xffffff))
+                        } else if id == "navigation-toggle" {
+                            style.opacity(0.86)
                         } else {
                             style.bg(rgb(palette.hover))
                         }
@@ -653,7 +666,13 @@ pub(super) fn frame(
                     .active(|style| style.opacity(0.75))
             })
             .when(id.starts_with("window-"), |button| {
-                button.child(design::window_icon(label).text_color(rgb(palette.text)))
+                button.child(
+                    design::window_icon(label)
+                        .text_color(rgb(palette.text))
+                        .when(id == "window-close", |icon| {
+                            icon.group_hover(id, |style| style.text_color(rgb(0xffffff)))
+                        }),
+                )
             })
             .when(!id.starts_with("window-"), |button| button.child(label))
     };
@@ -687,14 +706,22 @@ pub(super) fn frame(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .h_full()
                 .flex()
                 .items_center()
                 .gap(px(18.0))
                 .px(px(18.0))
                 .window_control_area(gpui::WindowControlArea::Drag)
-                .child(div().w(px(10.0)).h(px(10.0)).bg(rgb(palette.accent)))
-                .child(host.t(host.page.label()))
+                .child(
+                    div()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .flex_shrink_0()
+                        .bg(rgb(palette.curtain)),
+                )
+                .child(div().min_w_0().truncate().child(host.t(host.page.label())))
                 .child(
                     div()
                         .flex()
@@ -710,7 +737,7 @@ pub(super) fn frame(
                         .child(
                             div()
                                 .id("header-github")
-                                .size(px(22.0))
+                                .size(px(28.0))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
@@ -745,7 +772,13 @@ pub(super) fn frame(
             )
             .on_click(cx.listener(|host, _, _, cx| {
                 host.settings.locale = host.settings.locale.toggled();
+                host.device_menu = false;
+                host.workspace.detail_menu = false;
+                host.workspace.data_menu = false;
+                host.workspace.monitor_menu = false;
+                host.workspace.more_menu = false;
                 host.save_settings();
+                host.refresh_summary(cx);
                 cx.notify();
             })),
         )
@@ -761,7 +794,13 @@ pub(super) fn frame(
             )
             .on_click(cx.listener(|host, _, _, cx| {
                 host.settings.dark = !host.settings.dark;
+                host.device_menu = false;
+                host.workspace.detail_menu = false;
+                host.workspace.data_menu = false;
+                host.workspace.monitor_menu = false;
+                host.workspace.more_menu = false;
                 host.save_settings();
+                host.refresh_summary(cx);
                 cx.notify();
             })),
         )

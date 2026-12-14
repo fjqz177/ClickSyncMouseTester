@@ -765,10 +765,15 @@ fn drive_controls(
         else {
             unreachable!()
         };
-        state
-            .lock()
-            .expect("application status lock")
-            .command_pending = true;
+        // Periodic background Discover must not raise user-facing command_pending,
+        // otherwise concurrent observe_motion requests fail spuriously during idle polling.
+        let background_discover = reply.is_none() && command == ControlCommand::Discover;
+        if !background_discover {
+            state
+                .lock()
+                .expect("application status lock")
+                .command_pending = true;
+        }
         let needs_prepare = matches!(
             command,
             ControlCommand::Start { .. } | ControlCommand::Resume

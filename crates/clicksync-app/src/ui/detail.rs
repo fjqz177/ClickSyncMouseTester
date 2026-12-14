@@ -359,6 +359,9 @@ impl GpuiHost {
             let mut view = view.borrow_mut();
             view.set_theme(self.settings.dark, self.settings.locale);
             view.enable_trajectory();
+            if let Some(viewport) = saved {
+                view.set_viewport(viewport, true);
+            }
             if let Err(error) = view.set_result(result.clone()) {
                 self.control_error = Some(Issue::Diagnostic(error));
             }
@@ -483,6 +486,32 @@ impl GpuiHost {
         }
     }
 
+    fn finish_range_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some((x0, x1)) = self.workspace.range_drag.take()
+            && (x1 - x0).abs() >= 6.0
+            && let Some(chart) = self.analysis_chart()
+        {
+            let plot = chart.borrow().plot_bounds();
+            let width = f32::from(plot.size.width);
+            if width > 1.0 {
+                let origin_x = f32::from(plot.origin.x);
+                let f0 = ((x0.min(x1) - origin_x) / width).clamp(0.0, 1.0) as f64;
+                let f1 = ((x0.max(x1) - origin_x) / width).clamp(0.0, 1.0) as f64;
+                let vp = chart.borrow().viewport();
+                let vp_x0 = coordinate_to_ms(vp.origin.x);
+                let start = (vp_x0 + vp.width * f0).max(0.0);
+                let end = (vp_x0 + vp.width * f1).max(start);
+                if end > start {
+                    self.set_analysis_range(start, end);
+                }
+            }
+        }
+        if let Some(chart) = self.analysis_chart() {
+            chart.borrow_mut().drag_end();
+        }
+        cx.notify();
+    }
+
     fn commit_analysis_editors(&mut self, cx: &mut Context<Self>) {
         if self
             .workspace
@@ -510,8 +539,30 @@ impl GpuiHost {
                 let field = field.read(cx);
                 if index == 0 && field.content.is_empty() {
                     Ok(0.0)
+                } else if index == 1 && field.content.is_empty() {
+                    self.workspace
+                        .analysis
+                        .as_ref()
+                        .and_then(|analysis| {
+                            analysis
+                                .input
+                                .datasets
+                                .iter()
+                                .filter_map(|(_, snapshot)| {
+                                    let count = snapshot.event_count();
+                                    (count > 0).then(|| {
+                                        crate::product::performance_analysis::time_ms(
+                                            snapshot,
+                                            count - 1,
+                                            self.logical,
+                                        )
+                                    })?
+                                })
+                                .reduce(f64::max)
+                        })
+                        .ok_or(())
                 } else {
-                    field.content.parse::<f64>()
+                    field.content.parse::<f64>().map_err(|_| ())
                 }
             })
             .collect();
@@ -932,41 +983,11 @@ impl GpuiHost {
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|host, _, _, cx| {
-                    if let Some((x0, x1)) = host.workspace.range_drag.take()
-                        && (x1 - x0).abs() >= 6.0
-                        && let Some(chart) = host.analysis_chart()
-                    {
-                        let plot = chart.borrow().plot_bounds();
-                        let width = f32::from(plot.size.width);
-                        if width > 1.0 {
-                            let origin_x = f32::from(plot.origin.x);
-                            let f0 = ((x0.min(x1) - origin_x) / width).clamp(0.0, 1.0) as f64;
-                            let f1 = ((x0.max(x1) - origin_x) / width).clamp(0.0, 1.0) as f64;
-                            let vp = chart.borrow().viewport();
-                            let vp_x0 = coordinate_to_ms(vp.origin.x);
-                            let start = (vp_x0 + vp.width * f0).max(0.0);
-                            let end = (vp_x0 + vp.width * f1).max(start);
-                            if end > start {
-                                host.set_analysis_range(start, end);
-                            }
-                        }
-                    }
-                    if let Some(chart) = host.analysis_chart() {
-                        chart.borrow_mut().drag_end();
-                    }
-                    cx.notify();
-                }),
+                cx.listener(|host, _, _, cx| host.finish_range_drag(cx)),
             )
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
-                cx.listener(|host, _, _, cx| {
-                    host.workspace.range_drag = None;
-                    if let Some(chart) = host.analysis_chart() {
-                        chart.borrow_mut().drag_end();
-                    }
-                    cx.notify();
-                }),
+                cx.listener(|host, _, _, cx| host.finish_range_drag(cx)),
             )
             .on_scroll_wheel(cx.listener(|host, event: &gpui::ScrollWheelEvent, _, cx| {
                 if let Some(chart) = host.analysis_chart() {
@@ -1714,6 +1735,7 @@ impl GpuiHost {
             ("export", S::FILE_EXPORT),
         ] {
             let enabled = !self.file_busy
+                && (action != "import" || self.workspace.detail.is_none())
                 && (action != "export"
                     || self.workspace.analysis.as_ref().is_some_and(|analysis| {
                         analysis

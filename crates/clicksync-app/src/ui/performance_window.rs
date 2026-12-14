@@ -311,6 +311,10 @@ impl GpuiHost {
                         if pending || host.workspace.dual == dual {
                             return;
                         }
+                        if host.edit.is_some() {
+                            host.commit_edit(cx);
+                            host.edit = None;
+                        }
                         host.workspace.dual = dual;
                         host.device_menu = false;
                         if !dual {
@@ -352,6 +356,7 @@ impl GpuiHost {
                 }
             });
             let mut choices = div().flex().flex_col().gap(px(4.0));
+            let mut visible_choices = 0usize;
             for choice in &catalog_choices {
                 let key = choice.key;
                 if !self
@@ -362,6 +367,7 @@ impl GpuiHost {
                 {
                     continue;
                 }
+                visible_choices += 1;
                 choices = choices.child(
                     device_picker::option(
                         format!("setup-choice-{side}-{key}"),
@@ -379,7 +385,7 @@ impl GpuiHost {
                     })),
                 );
             }
-            if no_devices {
+            if visible_choices == 0 {
                 choices = choices.child(
                     div()
                         .p(px(12.0))
@@ -389,88 +395,90 @@ impl GpuiHost {
                         .child(self.t(S::CONNECT_MOVE_RESCAN)),
                 );
             }
-            devices =
-                devices.child(
-                    div()
-                        .h(px(if compact { 70.0 } else { 77.0 }))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_start()
-                        .gap(px(48.0))
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.0))
-                                .child(setup_label(
-                                    format!(
-                                        "{} {}",
-                                        self.t(S::MOUSE),
-                                        if side == 0 { "A" } else { "B" }
-                                    ),
+            let slot_enabled = !pending && (side == 0 || !self.selected.is_empty());
+            devices = devices.child(
+                div()
+                    .h(px(if compact { 70.0 } else { 77.0 }))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_start()
+                    .gap(px(48.0))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(setup_label(
+                                format!(
+                                    "{} {}",
+                                    self.t(S::MOUSE),
+                                    if side == 0 { "A" } else { "B" }
+                                ),
+                                palette,
+                            ))
+                            .child(
+                                device_picker::text_trigger(
+                                    format!("setup-device-{side}"),
+                                    name.as_deref(),
                                     palette,
-                                ))
-                                .child(
-                                    device_picker::text_trigger(
-                                        format!("setup-device-{side}"),
-                                        name.as_deref(),
-                                        palette,
-                                        self.settings.locale,
-                                        !pending,
-                                        &anchor,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |host, _, _, cx| {
-                                            if pending {
-                                                return;
-                                            }
-                                            host.device_menu = !host.device_menu
-                                                || host.workspace.device_side != side;
-                                            host.workspace.device_side = side;
-                                            cx.notify();
-                                        },
-                                    )),
+                                    self.settings.locale,
+                                    slot_enabled,
+                                    &anchor,
                                 )
-                                .when(
-                                    self.device_menu && self.workspace.device_side == side,
-                                    |field| {
-                                        field.child(
-                                            gpui::deferred(
-                                                div()
-                                                    .id(("setup-menu", side))
-                                                    .absolute()
-                                                    .top(px(82.0))
-                                                    .w_full()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .border_1()
-                                                    .border_color(rgb(palette.hairline))
-                                                    .bg(rgb(palette.panel))
-                                                    .occlude()
-                                                    .child(
-                                                        device_picker::popup(
-                                                            format!("setup-popup-{side}"),
-                                                            palette,
-                                                            anchor,
-                                                            cx.listener(|host, _, _, cx| {
-                                                                host.device_menu = false;
-                                                                cx.notify();
-                                                            }),
-                                                        )
-                                                        .relative()
-                                                        .top_0()
-                                                        .border_0()
-                                                        .max_h(px(if side == 0 {
-                                                            280.0
-                                                        } else {
-                                                            192.0
-                                                        }))
-                                                        .child(choices),
+                                .on_click(cx.listener(
+                                    move |host, _, _, cx| {
+                                        if !slot_enabled {
+                                            return;
+                                        }
+                                        host.device_menu =
+                                            !host.device_menu || host.workspace.device_side != side;
+                                        host.workspace.device_side = side;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .when(
+                                self.device_menu && self.workspace.device_side == side,
+                                |field| {
+                                    field.child(
+                                        gpui::deferred(
+                                            div()
+                                                .id(("setup-menu", side))
+                                                .absolute()
+                                                .top(px(82.0))
+                                                .w_full()
+                                                .flex()
+                                                .flex_col()
+                                                .border_1()
+                                                .border_color(rgb(palette.hairline))
+                                                .bg(rgb(palette.panel))
+                                                .occlude()
+                                                .child(
+                                                    device_picker::popup(
+                                                        format!("setup-popup-{side}"),
+                                                        palette,
+                                                        anchor,
+                                                        cx.listener(|host, _, _, cx| {
+                                                            host.device_menu = false;
+                                                            cx.notify();
+                                                        }),
                                                     )
-                                                    .when(catalog_choices.len() > 3, |menu| {
+                                                    .relative()
+                                                    .top_0()
+                                                    .border_0()
+                                                    .max_h(px(if side == 0 {
+                                                        280.0
+                                                    } else {
+                                                        192.0
+                                                    }))
+                                                    .child(choices),
+                                                )
+                                                .when(
+                                                    visible_choices > if side == 0 { 3 } else { 2 },
+                                                    |menu| {
                                                         menu.child(
                                                             div()
                                                                 .h(px(30.0))
@@ -483,26 +491,27 @@ impl GpuiHost {
                                                                     S::SCROLL_TO_SEE_ALL_DEVICES,
                                                                 )),
                                                         )
-                                                    }),
-                                            )
-                                            .with_priority(2),
+                                                    },
+                                                ),
                                         )
-                                    },
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w(px(136.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.0))
-                                .child(setup_label("DPI", palette))
-                                .child(editor)
-                                .map(|field| field),
-                        )
-                        .map(|row| row),
-                );
+                                        .with_priority(2),
+                                    )
+                                },
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(136.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(setup_label("DPI", palette))
+                            .child(editor)
+                            .map(|field| field),
+                    )
+                    .map(|row| row),
+            );
         }
         let ready = {
             let runtime = self.runtime.borrow();

@@ -1133,6 +1133,10 @@ impl GpuiHost {
         }
         self.keys.reset_transient();
         self.keys_ui.reset_transient();
+        if self.keys.picking {
+            self.keys.picking = false;
+            self.keys_ui.cancel_picking();
+        }
         self.observe_capture();
     }
 
@@ -1265,13 +1269,18 @@ impl GpuiHost {
                     self.focus.focus(window);
                 }
             }
-            navigation::Action::Language if self.menu.accepts_input() => {
-                self.settings.locale = self.settings.locale.toggled();
-                self.save_settings();
-                self.refresh_summary(cx);
-            }
-            navigation::Action::Theme if self.menu.accepts_input() => {
-                self.settings.dark = !self.settings.dark;
+            navigation::Action::SetLocale(_) | navigation::Action::SetTheme(_)
+                if self.menu.accepts_input() =>
+            {
+                match action {
+                    navigation::Action::SetLocale(locale) if self.settings.locale != locale => {
+                        self.settings.locale = locale;
+                    }
+                    navigation::Action::SetTheme(dark) if self.settings.dark != dark => {
+                        self.settings.dark = dark;
+                    }
+                    _ => return,
+                }
                 self.save_settings();
                 self.refresh_summary(cx);
             }
@@ -1413,7 +1422,12 @@ impl GpuiHost {
         if let Some(index) = self.edit.take() {
             let text = self.editors[index].read(cx).content.to_string();
             if self.page == Page::Keys && matches!(index, 4 | 5) {
-                let value = KeyEngine::normalize_threshold(text.trim().parse().unwrap_or(80.0));
+                let previous = if index == 4 {
+                    self.settings.mouse_threshold_ms
+                } else {
+                    self.settings.key_threshold_ms
+                };
+                let value = KeyEngine::normalize_threshold(text.trim().parse().unwrap_or(previous));
                 if index == 4 {
                     self.settings.mouse_threshold_ms = value;
                 } else {
@@ -1470,7 +1484,7 @@ impl GpuiHost {
     ) {
         let key = event.keystroke.key.as_str();
         if self.menu.visible() {
-            if matches!(key, "enter" | "escape") && !event.is_held && self.menu.interactive() {
+            if matches!(key, "enter" | "escape") && !event.is_held && self.menu.accepts_input() {
                 self.menu.close(None);
             }
             cx.stop_propagation();
@@ -1533,8 +1547,19 @@ impl GpuiHost {
                 "escape" => {
                     if self.keys.picking {
                         self.keys.picking = false;
+                        self.keys_ui.cancel_picking();
                     } else if self.workspace.chart_window && self.workspace.detail.is_some() {
                         self.show_plot_overview();
+                    } else if self.page == Page::Sensitivity
+                        && (self.sensitivity.requested
+                            || self
+                                .sensitivity
+                                .frame
+                                .as_ref()
+                                .is_some_and(|frame| frame.active.is_some()))
+                    {
+                        self.cancel_sensitivity_round();
+                        self.capture_command("pause");
                     } else {
                         self.capture_command("pause");
                     }

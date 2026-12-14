@@ -4,6 +4,8 @@ use clicksync_core::SessionSnapshot;
 use std::{ops::Range, sync::Arc};
 
 const TIME_TOLERANCE_MS: f64 = 0.000001;
+// Cross-device polling phases rarely align within 1 ns; 0.5 ms covers half a 1000 Hz interval.
+const CROSS_DATASET_TIME_TOLERANCE_MS: f64 = 0.5;
 
 pub(crate) fn histogram_bin(bins: &[HistogramBin], value: f64) -> Option<usize> {
     let index = bins
@@ -109,6 +111,25 @@ impl LinkIndex {
         }
     }
 
+    fn nearest_time_match(&self, time: f64, tolerance_ms: f64) -> Option<usize> {
+        if !time.is_finite() || time < 0.0 || self.times.is_empty() {
+            return None;
+        }
+        let pos = self
+            .times
+            .partition_point(|(candidate, _)| *candidate < time);
+        let mut best: Option<(f64, usize)> = None;
+        for candidate_idx in [pos.checked_sub(1), Some(pos)].into_iter().flatten() {
+            if let Some(&(candidate, index)) = self.times.get(candidate_idx) {
+                let delta = (candidate - time).abs();
+                if delta <= tolerance_ms && best.is_none_or(|(best_delta, _)| delta < best_delta) {
+                    best = Some((delta, index));
+                }
+            }
+        }
+        best.map(|(_, index)| index)
+    }
+
     fn points(
         &self,
         dataset: &DatasetChart,
@@ -211,13 +232,17 @@ impl ChartResult {
             let mapped = if dataset.device_key == key {
                 Some(index)
             } else {
-                let (mapped, duplicate) = dataset
+                let index = dataset
                     .link_index
                     .as_ref()
-                    .ok_or("missing analysis link index")?
-                    .time_match(time);
+                    .ok_or("missing analysis link index")?;
+                let (mapped, duplicate) = index.time_match(time);
                 ambiguous += usize::from(duplicate);
-                mapped
+                if mapped.is_some() || duplicate {
+                    mapped
+                } else {
+                    index.nearest_time_match(time, CROSS_DATASET_TIME_TOLERANCE_MS)
+                }
             };
             links.push((dataset.device_key, mapped));
         }
