@@ -622,7 +622,10 @@ async fn exercise(
             name,
             "polling" | "performance-setup" | "calibration" | "sensitivity-setup"
         );
-        let bottom_controls = form_page
+        // Keys budgets its own height; outside the tight scroll-fallback band
+        // its bottom row must keep the page padding instead of overflowing.
+        let keys_page = name == "keys-after-session" && layout["tier"].as_str() != Some("Tight");
+        let bottom_controls = (form_page || keys_page)
             .then(|| {
                 handle
                     .update(cx, |_, window, cx| {
@@ -651,6 +654,13 @@ async fn exercise(
                 bottom <= slab_window_bottom + 0.5,
                 "{name}: page content bottom {bottom} exceeds page slab bottom {slab_window_bottom}"
             );
+            if keys_page {
+                let padding = f64::from(keys::page_bottom_padding(viewport_height as f32));
+                ensure!(
+                    bottom <= viewport_height - padding + 0.5,
+                    "{name}: keys page bottom {bottom} eats the {padding}px page padding at viewport {viewport_height}"
+                );
+            }
             if layout["tier"].as_str() != Some("Tight") {
                 ensure!(
                     bottom <= viewport_height + 0.5,

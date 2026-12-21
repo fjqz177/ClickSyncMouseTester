@@ -86,8 +86,9 @@ impl Viewport {
     }
 }
 
-/// Which page is on screen. Sets that already own a scroll container (keys,
-/// chart detail) must not get a second page-level one.
+/// Which page is on screen. Sets that own a scroll container (chart detail,
+/// keys in its small-window fallback band) must not get a second page-level
+/// one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Surface {
     Polling,

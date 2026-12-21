@@ -114,12 +114,27 @@ struct KeysLayout {
     custom_side_gap: f32,
     custom_key_min_h: f32,
     bottom_min_h: f32,
+    scrollable: bool,
 }
 
 impl KeysLayout {
+    // Band floors are measured from preview frames, not derived: text spans
+    // and panel borders set them. Each band starts ~8px above the height
+    // where its bottom row stops clamping to `bottom_min_h`, so every
+    // non-fallback window renders the whole page without overflow.
+    const COMPACT_MIN: f32 = 792.0;
+    const REGULAR_MIN: f32 = 856.0;
+    // Below this height the tight budget overflows its smallest window
+    // (production minimum 600), so wheel scrolling stays enabled purely for
+    // reachability. Above it the page must never scroll: wheel input is the
+    // measured subject on this page.
+    const SCROLL_FALLBACK_MAX: f32 = 656.0;
+
     fn for_height(viewport_height: f32) -> Self {
-        if viewport_height < 720.0 {
+        let scrollable = viewport_height < Self::SCROLL_FALLBACK_MAX;
+        if viewport_height < Self::COMPACT_MIN {
             Self {
+                scrollable,
                 inset: 24.0,
                 page_py: 10.0,
                 page_gap: 8.0,
@@ -136,8 +151,9 @@ impl KeysLayout {
                 custom_key_min_h: 64.0,
                 bottom_min_h: 204.0,
             }
-        } else if viewport_height < 850.0 {
+        } else if viewport_height < Self::REGULAR_MIN {
             Self {
+                scrollable,
                 inset: 24.0,
                 page_py: 20.0,
                 page_gap: 14.0,
@@ -152,10 +168,11 @@ impl KeysLayout {
                 custom_gap: 28.0,
                 custom_side_gap: 14.0,
                 custom_key_min_h: 94.0,
-                bottom_min_h: 280.0,
+                bottom_min_h: 252.0,
             }
         } else {
             Self {
+                scrollable,
                 inset: 40.0,
                 page_py: 30.0,
                 page_gap: 14.0,
@@ -170,10 +187,17 @@ impl KeysLayout {
                 custom_gap: 28.0,
                 custom_side_gap: 14.0,
                 custom_key_min_h: 94.0,
-                bottom_min_h: 280.0,
+                bottom_min_h: 264.0,
             }
         }
     }
+}
+
+/// Page bottom padding for a viewport height; page probes assert the bottom
+/// row keeps this padding instead of eating into it.
+#[cfg(feature = "ui-restoration-probe")]
+pub(super) fn page_bottom_padding(viewport_height: f32) -> f32 {
+    KeysLayout::for_height(viewport_height).page_py
 }
 
 pub(super) struct KeysPage {
@@ -886,6 +910,17 @@ impl GpuiHost {
                             .child(label("ms", palette.muted, 12.0)),
                     ),
             );
+        let bottom_row = div()
+            .relative()
+            .flex()
+            .gap(px(layout.page_gap))
+            .flex_1()
+            .min_h(px(layout.bottom_min_h))
+            .flex_shrink_0()
+            .child(wheel)
+            .child(custom);
+        #[cfg(feature = "ui-restoration-probe")]
+        let bottom_row = bottom_row.child(super::probe::control_bounds(self.probe_bottom.clone()));
         let deadline = self.keys_ui.feedback_deadline();
         if self.keys_ui.wake_deadline != deadline {
             self.keys_ui.feedback_wake = None;
@@ -911,7 +946,11 @@ impl GpuiHost {
         div()
             .id("keys-page")
             .size_full()
-            .overflow_y_scroll()
+            .relative()
+            // Wheel scrolling is reserved for the small-window fallback band;
+            // every other band fits by construction and must not scroll.
+            .when(layout.scrollable, |page| page.overflow_y_scroll())
+            .when(!layout.scrollable, |page| page.overflow_hidden())
             .bg(rgb(palette.background))
             .text_color(rgb(palette.text))
             .font(design::ui_font())
@@ -942,22 +981,21 @@ impl GpuiHost {
             )
             .child(cards)
             .child(threshold)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(layout.page_gap))
-                    .flex_1()
-                    .min_h(px(layout.bottom_min_h))
-                    .flex_shrink_0()
-                    .child(wheel)
-                    .child(custom),
-            )
+            .child(bottom_row)
             .when(self.input_dropped > 0, |element| {
-                element.child(label(
-                    format!("{}: {}", self.t(S::INPUT_OVERFLOW), self.input_dropped),
-                    palette.accent,
-                    12.0,
-                ))
+                // Diagnostic overlay: it must not add layout height because
+                // the page height is budgeted to fit its band.
+                element.child(
+                    div()
+                        .absolute()
+                        .top(px(layout.page_py))
+                        .right(px(layout.inset))
+                        .child(label(
+                            format!("{}: {}", self.t(S::INPUT_OVERFLOW), self.input_dropped),
+                            palette.accent,
+                            12.0,
+                        )),
+                )
             })
     }
 

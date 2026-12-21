@@ -294,7 +294,7 @@ mod tests {
         let (width, height) = bounds_size(logical_work_area(rc, 144));
         assert!(close(width, 1280.0) && close(height, 693.3333));
         let (width, height) = bounds_size(logical_work_area(rc, 168));
-        assert!(close(width, 1097.1429) && close(height, 594.2857));
+        assert!(close(width, 1_097.143) && close(height, 594.2857));
         assert_eq!(bounds_size(logical_work_area(rc, 192)), (960.0, 520.0));
         let (width, height) = bounds_size(logical_work_area(rc, 240));
         assert!(close(width, 768.0) && close(height, 416.0));
