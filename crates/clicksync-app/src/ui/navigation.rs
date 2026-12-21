@@ -1253,6 +1253,12 @@ mod tests {
     fn geometry() -> Geometry {
         super::geometry(DEFAULT_WIDTH as f32, DEFAULT_HEIGHT as f32)
     }
+    /// Drives the full-motion path regardless of the host's reduce-motion
+    /// preference: CI runners may disable client-area animation, which would
+    /// otherwise settle every phase these tests assert on.
+    fn advance(motion: &mut Motion, now: Instant) -> bool {
+        motion.update_with_motion(now, geometry(), &Settings::default(), false)
+    }
     #[test]
     fn handoff_keeps_exit_time_until_first_main_presentation() {
         let mut motion = Motion::new(true);
@@ -1306,13 +1312,9 @@ mod tests {
         let run = |step_ms: u64| {
             let mut motion = Motion::new(false);
             motion.show_at("nuit".into(), start);
-            motion.update(start, geometry(), &Settings::default());
+            advance(&mut motion, start);
             for ms in (step_ms..2000).step_by(step_ms as usize).chain([2000]) {
-                motion.update(
-                    start + Duration::from_millis(ms),
-                    geometry(),
-                    &Settings::default(),
-                );
+                advance(&mut motion, start + Duration::from_millis(ms));
             }
             motion
         };
@@ -1327,11 +1329,7 @@ mod tests {
             }
         }
         let mut motion = run(500);
-        assert!(!motion.update(
-            start + Duration::from_secs(60),
-            geometry(),
-            &Settings::default()
-        ));
+        assert!(!advance(&mut motion, start + Duration::from_secs(60)));
         assert!(motion.springs.iter().all(|spring| !spring.moving()));
     }
     #[test]
@@ -1354,45 +1352,26 @@ mod tests {
         let mut motion = Motion::new(false);
         let start = Instant::now();
         motion.show_at("nuit".into(), start);
-        motion.update(
-            start + Duration::from_millis(400),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, start + Duration::from_millis(400));
         assert!(motion.accepts_input());
         assert!(!motion.interactive());
         motion.begin_close_at(Some(Page::Keys), start + Duration::from_millis(400));
         assert!(!motion.accepts_input());
         assert!(!motion.close(None));
-        motion.update(
-            start + Duration::from_millis(600),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, start + Duration::from_millis(600));
         assert!(!motion.accepts_input());
         motion.show_at("nuit".into(), start + Duration::from_millis(600));
         assert!(motion.accepts_input());
-        motion.update(
-            start + Duration::from_millis(2100),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, start + Duration::from_millis(2100));
         assert!(motion.interactive());
         motion.begin_close_at(Some(Page::Keys), start + Duration::from_millis(2100));
-        motion.update(
-            start + Duration::from_millis(2500),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, start + Duration::from_millis(2500));
         assert!(!motion.accepts_input());
         motion.show_at("nuit".into(), start + Duration::from_millis(2500));
         assert!(motion.accepts_input());
         let mut startup = Motion::new(true);
-        startup.update(
-            startup.started + Duration::from_millis(810),
-            geometry(),
-            &Settings::default(),
-        );
+        let ready = startup.started + Duration::from_millis(810);
+        advance(&mut startup, ready);
         assert!(startup.interactive());
     }
 
@@ -1401,7 +1380,7 @@ mod tests {
         let mut motion = Motion::new(false);
         let now = Instant::now();
         motion.show_at("nuit".into(), now);
-        assert!(motion.update(now, geometry(), &Settings::default()));
+        assert!(advance(&mut motion, now));
         assert_eq!(motion.phase, Phase::Opening);
         assert_eq!(motion.transition_elapsed, 0.0);
         assert_eq!(motion.intro_elapsed, 0.0);
@@ -1410,17 +1389,9 @@ mod tests {
         let entry_starts: Vec<_> = (0..Page::ALL.len())
             .map(|index| entry_progress(motion.intro_elapsed, index))
             .collect();
-        assert!(motion.update(
-            now + Duration::from_millis(400),
-            geometry(),
-            &Settings::default()
-        ));
+        assert!(advance(&mut motion, now + Duration::from_millis(400)));
         assert!(motion.coverage > opening_coverage && motion.coverage < 1.0);
-        motion.update(
-            now + Duration::from_secs(2),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, now + Duration::from_secs(2));
         assert!(motion.interactive());
         assert_eq!(motion.coverage, 1.0);
         for (index, initial) in entry_starts.into_iter().enumerate() {
@@ -1431,35 +1402,23 @@ mod tests {
         let hover = now + Duration::from_secs(2);
         motion.entry_hover(2, true);
         motion.header_hover(1, true);
-        assert!(motion.update(hover, geometry(), &Settings::default()));
+        assert!(advance(&mut motion, hover));
         assert_eq!(motion.hover_surfaces[2].value, 0.0);
         assert_eq!(motion.underlines[1].value, 0.0);
-        motion.update(
-            hover + Duration::from_millis(100),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, hover + Duration::from_millis(100));
         assert!(motion.hover_surfaces[2].value > 0.0 && motion.hover_surfaces[2].value < 1.0);
         assert!(motion.underlines[1].value > 0.0 && motion.underlines[1].value < 1.0);
         let closing = hover + Duration::from_millis(400);
-        motion.update(closing, geometry(), &Settings::default());
+        advance(&mut motion, closing);
         assert_eq!(motion.hover_surfaces[2].value, 1.0);
         assert_eq!(motion.underlines[1].value, 1.0);
         motion.begin_close_at(Some(Page::Performance), closing);
-        assert!(motion.update(closing, geometry(), &Settings::default()));
+        assert!(advance(&mut motion, closing));
         assert_eq!(motion.phase, Phase::Closing);
         assert_eq!(motion.coverage, 1.0);
-        assert!(motion.update(
-            closing + Duration::from_millis(400),
-            geometry(),
-            &Settings::default()
-        ));
+        assert!(advance(&mut motion, closing + Duration::from_millis(400)));
         assert!(motion.coverage > 0.0 && motion.coverage < 1.0);
-        assert!(!motion.update(
-            closing + Duration::from_millis(800),
-            geometry(),
-            &Settings::default()
-        ));
+        assert!(!advance(&mut motion, closing + Duration::from_millis(800)));
         assert_eq!(motion.phase, Phase::Hidden);
         assert_eq!(motion.coverage, 0.0);
         assert!(!motion.accepts_input());
@@ -1483,17 +1442,13 @@ mod tests {
         let start = motion.brand_started;
         assert!(motion.brand_pending);
         // Discovery still running two seconds in: no letter may be drawn or animated.
-        motion.update(
-            start + Duration::from_secs(2),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, start + Duration::from_secs(2));
         assert!(motion.brand_pending && motion.springs.is_empty());
         let resolved = start + Duration::from_secs(2);
         motion.resolve_brand("rapoo".into(), resolved);
         assert!(!motion.brand_pending);
         assert_eq!(motion.brand, "rapoo");
-        assert!(motion.update(resolved, geometry(), &Settings::default()));
+        assert!(advance(&mut motion, resolved));
         assert_eq!(motion.springs.len(), assets()["rapoo"].len());
         assert!(
             motion
@@ -1502,30 +1457,18 @@ mod tests {
                 .all(|spring| spring.y != 0.0 && !spring.moving())
         );
         // The menu clock already elapsed; the letters still wait for the brand clock.
-        assert!(motion.update(
-            resolved + Duration::from_millis(200),
-            geometry(),
-            &Settings::default()
-        ));
+        assert!(advance(&mut motion, resolved + Duration::from_millis(200)));
         assert!(
             motion
                 .springs
                 .iter()
                 .all(|spring| spring.y != 0.0 && !spring.moving())
         );
-        assert!(motion.update(
-            resolved + Duration::from_secs(1),
-            geometry(),
-            &Settings::default()
-        ));
+        assert!(advance(&mut motion, resolved + Duration::from_secs(1)));
         assert!(motion.springs.iter().all(|spring| spring.target_y == 0.0));
         assert!(motion.springs.iter().any(Spring::moving));
         // The oscillator only snaps onto its target once the envelope decays far enough.
-        motion.update(
-            resolved + Duration::from_secs(5),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, resolved + Duration::from_secs(5));
         assert!(
             motion
                 .springs
@@ -1539,11 +1482,7 @@ mod tests {
         let mut motion = Motion::new(true);
         let start = motion.brand_started;
         motion.resolve_brand("rapoo".into(), start);
-        motion.update(
-            start + Duration::from_secs(3),
-            geometry(),
-            &Settings::default(),
-        );
+        advance(&mut motion, start + Duration::from_secs(3));
         let settled = motion.springs.clone();
         let clock = motion.brand_started;
         motion.resolve_brand("rapoo".into(), start + Duration::from_secs(4));
