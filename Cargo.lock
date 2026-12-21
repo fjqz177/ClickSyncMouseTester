@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "clicksync-app"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "clicksync-capture",
  "clicksync-chart",
@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "clicksync-capture"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "allocation-counter",
  "clicksync-core",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "clicksync-chart"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "allocation-counter",
  "clicksync-core",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "clicksync-core"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "clicksync-ipc"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
