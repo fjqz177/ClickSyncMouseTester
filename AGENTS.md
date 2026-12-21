@@ -76,4 +76,6 @@ cargo fmt --all   # 提交前；仓库当前 fmt 干净
 
 `.gitignore` 只忽略构建产物（`target/`、`artifacts/`、`.codegraph/` 等）和个人目录（`plans/`、`.vscode/`、`.codex/`、`.agents/`）；`docs/`、`scripts/`、`.github/`、本文件和所有 `*.md` 都入库。行尾由 `.gitattributes` 统一为 LF。
 
-CI 在 `.github/workflows/ci.yml`（`windows-latest`）：`fmt --check`、`clippy -D warnings`、core/ipc/capture 三个无硬件依赖 crate 的测试、chart 的 CPU 测试、app 的 CPU 单元测试与集成测试（`--lib` 与 `product_flow`/`performance_analysis`/`chart_focus`/`chart_secondary`）、全部测试目标只编译不运行，以及 `## 脚本` 里的 `check-pins.ps1` 与 `gpui-verify.ps1`。chart/app 的 GPU 测试（如 `chart_finalization`）需要真实 D3D11 设备且没有 `#[ignore]`，CI 只编译不执行它们。
+CI 在 `.github/workflows/ci.yml`（`windows-latest`）：`fmt --check`、`clippy -D warnings`（启用全部 feature）、core/ipc/capture 三个无硬件依赖 crate 的测试、chart 的 CPU 测试、先构建 capture worker 的 app 测试，以及 `## 脚本` 里的 `check-pins.ps1` 与 `gpui-verify.ps1`。app 的集成测试目标由 `cargo metadata` 动态发现，只排除需真实 D3D11 硬件的 `chart_finalization`；全部非 GPU app 测试在默认 feature 和 `--all-features` 下各跑一遍。另执行 `cargo test --workspace --no-run` 编译全部测试目标，GPU 测试只编译不运行。该 workflow 还提供 `workflow_call`，Release 会用 tag 指向的提交复用整套 CI；CI 与 Release build job 共用 `.github/actions/setup-rust-windows/action.yml` 的 Windows Rust 环境初始化。
+
+Release 在 `.github/workflows/release.yml`，仅由推送 `v*` tag 触发。它先校验 SemVer 2.0 tag（资产文件名还须符合 Windows 单文件名 255 字符上限），复用 CI，再以静态 CRT 构建 release exe；构建 job 只读，独立发布 job 才拥有 `contents: write`。资产名在 `prepare` 中生成并作为 job output 传给后续 job。GitHub Release 只有两个资产：`ClickSyncMouseTester-<version>-windows-x64.exe` 与对应的 `.exe.sha256`，不打包 zip；校验和基于下载到的构建产物重新生成并先自检再发布。

@@ -38,10 +38,10 @@ windows-sys = { version = "=0.61.2", default-features = false }
 # Chart analysis, smoothing and scene preparation are CPU-bound; the desktop
 # binary is not size-constrained, so take all runtime optimizations.
 opt-level = 3
-# No debug info is shipped: the release zip contains only the executable.
+# No debug info is shipped: the release artifact contains only the executable.
 debug = false
 # Do not request split debug information; there is none to emit. The MSVC
-# linker may still write a local PDB, but it is not part of the release zip.
+# linker may still write a local PDB, but it is not part of the published release.
 split-debuginfo = "off"
 # Strip the executable's symbol table. Any local PDB is not packaged.
 strip = "symbols"

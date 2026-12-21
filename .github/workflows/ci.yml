@@ -5,6 +5,10 @@ on:
     branches: [main, dev]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,14 +20,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      # rust-toolchain.toml pins the toolchain and its rustfmt/clippy components;
-      # resolving it installs exactly that.
-      - run: rustup show active-toolchain
-      - run: cargo --version
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-rust-windows
 
       - name: Format
         run: cargo fmt --all --check
@@ -32,7 +33,7 @@ jobs:
         run: ./scripts/check-pins.ps1
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       # GPU tests need a real D3D11 device and are not ignored, so the CPU
       # suites execute here and GPU-dependent targets are only compiled.
@@ -42,12 +43,30 @@ jobs:
       - name: Test (chart CPU)
         run: cargo test -p clicksync-chart --locked
 
-      # chart_finalization creates a real D3D11 device and runs on a hardware
-      # runner; the rest of the app tests are CPU-only.
+      - name: Build capture worker for IPC tests
+        run: cargo build -p clicksync-capture --bin clicksync-capture --locked
+
+      # App integration targets come from Cargo metadata, so a new CPU suite
+      # cannot silently stay out of CI. Only the GPU-only target is excluded.
       - name: Test (app CPU)
+        shell: pwsh
         run: |
+          $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = $metadata.packages | Where-Object { $_.name -eq 'clicksync-app' }
+          $excluded = @('chart_finalization')
+          $targets = $package.targets | Where-Object { $_.kind -contains 'test' -and $_.name -notin $excluded }
+          $tests = @($targets | Sort-Object name | ForEach-Object name)
+          if ($tests.Count -eq 0) { throw 'no CPU integration tests discovered for clicksync-app' }
+          $testArgs = @($tests | ForEach-Object { '--test'; $_ })
+
           cargo test -p clicksync-app --lib --locked
-          cargo test -p clicksync-app --test product_flow --test performance_analysis --test chart_focus --test chart_secondary --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p clicksync-app @testArgs --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cargo test -p clicksync-app --all-features --lib @testArgs --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build all test targets
         run: cargo test --workspace --no-run --locked

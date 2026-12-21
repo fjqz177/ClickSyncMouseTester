@@ -1,0 +1,25 @@
+name: Setup Windows Rust
+description: Resolve the pinned toolchain and restore the Rust build cache.
+
+inputs:
+  cache-env-vars:
+    description: Space-separated environment variable names to include in the cache key.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # rust-toolchain.toml pins the toolchain and its rustfmt/clippy components;
+    # resolving it installs exactly that.
+    - name: Resolve pinned toolchain
+      shell: pwsh
+      run: rustup show active-toolchain
+
+    - name: Show Cargo version
+      shell: pwsh
+      run: cargo --version
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        env-vars: ${{ inputs.cache-env-vars }}
