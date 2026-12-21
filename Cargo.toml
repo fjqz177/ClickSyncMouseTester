@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/clicksync-core",
-    "crates/clicksync-ipc",
-    "crates/clicksync-capture",
-    "crates/clicksync-app",
-    "crates/clicksync-chart",
+  "crates/clicksync-app",
+  "crates/clicksync-capture",
+  "crates/clicksync-chart",
+  "crates/clicksync-core",
+  "crates/clicksync-ipc",
 ]
 exclude = ["vendor/gpui-0.2.2"]
 
@@ -18,19 +18,16 @@ publish = false
 
 # Every registry dependency is pinned with "=". Pins shared by more than one crate live here only.
 [workspace.dependencies]
-clicksync-core = { path = "crates/clicksync-core" }
-clicksync-ipc = { path = "crates/clicksync-ipc" }
+allocation-counter = "=0.8.1"
 clicksync-capture = { path = "crates/clicksync-capture" }
 clicksync-chart = { path = "crates/clicksync-chart" }
+clicksync-core = { path = "crates/clicksync-core" }
+clicksync-ipc = { path = "crates/clicksync-ipc" }
+png = "=0.18.1"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.154"
-png = "=0.18.1"
 windows = "=0.61.3"
 windows-sys = { version = "=0.61.2", default-features = false }
-allocation-counter = "=0.8.1"
-
-[patch.crates-io]
-gpui = { path = "vendor/gpui-0.2.2" }
 
 # Complete stable release profile for the pinned Cargo 1.100 toolchain.
 # `trim-paths` and per-profile `rustflags` are still unstable on this toolchain.
@@ -41,23 +38,6 @@ gpui = { path = "vendor/gpui-0.2.2" }
 # Chart analysis, smoothing and scene preparation are CPU-bound; the desktop
 # binary is not size-constrained, so take all runtime optimizations.
 opt-level = 3
-# Whole-program visibility removes cross-crate call overhead in the
-# core -> chart -> app pipeline. Releases are infrequent enough to pay for it.
-lto = "fat"
-# Optimize each crate as one unit; the extra backend work is acceptable for
-# infrequent releases and gives LLVM the largest scope for inlining.
-codegen-units = 1
-# The startup path catches initialization panics and turns them into a fatal
-# error report. Abort would bypass that recovery path.
-panic = "unwind"
-# Disabling debug_assertions removes debug_assert! checks and selects the
-# Windows GUI subsystem and startup error dialog in clicksync-app.
-debug-assertions = false
-# Avoid extra overflow checks in hot analysis arithmetic. Bounds checks and
-# Rust's memory-safety guarantees remain enabled.
-overflow-checks = false
-# Release builds should not trade runtime code for reusable incremental state.
-incremental = false
 # No debug info is shipped: the release zip contains only the executable.
 debug = false
 # Do not request split debug information; there is none to emit. The MSVC
@@ -65,6 +45,23 @@ debug = false
 split-debuginfo = "off"
 # Strip the executable's symbol table. Any local PDB is not packaged.
 strip = "symbols"
+# Disabling debug_assertions removes debug_assert! checks and selects the
+# Windows GUI subsystem and startup error dialog in clicksync-app.
+debug-assertions = false
+# Avoid extra overflow checks in hot analysis arithmetic. Bounds checks and
+# Rust's memory-safety guarantees remain enabled.
+overflow-checks = false
+# Whole-program visibility removes cross-crate call overhead in the
+# core -> chart -> app pipeline. Releases are infrequent enough to pay for it.
+lto = "fat"
+# The startup path catches initialization panics and turns them into a fatal
+# error report. Abort would bypass that recovery path.
+panic = "unwind"
+# Release builds should not trade runtime code for reusable incremental state.
+incremental = false
+# Optimize each crate as one unit; the extra backend work is acceptable for
+# infrequent releases and gives LLVM the largest scope for inlining.
+codegen-units = 1
 # Windows resolves DLLs through its search path, not ELF/Mach-O rpaths.
 rpath = false
 
@@ -76,3 +73,6 @@ inherits = "dev"
 
 [profile.dev-opt.package."*"]
 opt-level = 2
+
+[patch.crates-io]
+gpui = { path = "vendor/gpui-0.2.2" }
