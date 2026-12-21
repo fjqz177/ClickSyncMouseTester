@@ -508,7 +508,6 @@ impl GpuiHost {
             .child(gpui::AnyView::from(content).cached(div().size_full().style().clone()));
         for (slot, view) in overlays.enumerate() {
             let bounds = frame.bounds[slot].clone();
-            let revision = frame.revision.clone();
             let mask = frame.gap_mask.clone();
             root = root.child(
                 canvas(
@@ -518,8 +517,12 @@ impl GpuiHost {
                             return None;
                         }
                         // Content can change layout/state during this frame's prepaint.
+                        // The id must stay stable across frames: GPUI keeps per-element
+                        // state (on_click's pending mouse down, hover) under the element's
+                        // global id path, and a mouse-down forces a refresh that re-renders
+                        // Content, so a per-render id would drop the pending click.
                         let mut element = div()
-                            .id(("plot-frame", revision.get()))
+                            .id(("plot-frame", slot as u64))
                             .size_full()
                             .child(view.cached(div().size_full().style().clone()))
                             .into_any_element();
@@ -640,11 +643,22 @@ impl GpuiHost {
     pub(in crate::ui) fn sync_summary_readout(&self, cx: &mut Context<Self>) {
         if let Some(frame) = &self.workspace.interaction {
             let text = self.workspace_summary_text();
-            frame.summary.update(cx, |summary, _| {
-                summary.text = text;
-                summary.ink = design::Palette::for_theme(self.settings.dark).muted;
-                summary.dark = self.settings.dark;
-                summary.locale = self.settings.locale;
+            let ink = design::Palette::for_theme(self.settings.dark).muted;
+            let dark = self.settings.dark;
+            let locale = self.settings.locale;
+            // The readout is a cached view under a stable id; it only re-renders when told.
+            frame.summary.update(cx, |summary, cx| {
+                if summary.text != text
+                    || summary.ink != ink
+                    || summary.dark != dark
+                    || summary.locale != locale
+                {
+                    summary.text = text;
+                    summary.ink = ink;
+                    summary.dark = dark;
+                    summary.locale = locale;
+                    cx.notify();
+                }
             });
         }
     }
