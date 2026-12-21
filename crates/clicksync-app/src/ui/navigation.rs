@@ -1253,11 +1253,19 @@ mod tests {
     fn geometry() -> Geometry {
         super::geometry(DEFAULT_WIDTH as f32, DEFAULT_HEIGHT as f32)
     }
+    /// Pins the locale: `Settings::default()` follows the system UI language, and
+    /// on an English host the English header underline is already selected.
+    fn settings() -> Settings {
+        Settings {
+            locale: Locale::Zh,
+            ..Settings::default()
+        }
+    }
     /// Drives the full-motion path regardless of the host's reduce-motion
     /// preference: CI runners may disable client-area animation, which would
     /// otherwise settle every phase these tests assert on.
     fn advance(motion: &mut Motion, now: Instant) -> bool {
-        motion.update_with_motion(now, geometry(), &Settings::default(), false)
+        motion.update_with_motion(now, geometry(), &settings(), false)
     }
     #[test]
     fn handoff_keeps_exit_time_until_first_main_presentation() {
