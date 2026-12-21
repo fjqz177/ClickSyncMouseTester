@@ -32,6 +32,42 @@ allocation-counter = "=0.8.1"
 [patch.crates-io]
 gpui = { path = "vendor/gpui-0.2.2" }
 
+# Complete stable release profile for the pinned Cargo 1.100 toolchain.
+# `trim-paths` and per-profile `rustflags` are still unstable on this toolchain.
+# Do not add `target-cpu=native`/`target-feature=...` through `.cargo/config.toml`:
+# those apply to every profile and the release workflow ships the executable to
+# machines other than the build host. The default x86-64 baseline stays portable.
+[profile.release]
+# Chart analysis, smoothing and scene preparation are CPU-bound; the desktop
+# binary is not size-constrained, so take all runtime optimizations.
+opt-level = 3
+# Whole-program visibility removes cross-crate call overhead in the
+# core -> chart -> app pipeline. Releases are infrequent enough to pay for it.
+lto = "fat"
+# Optimize each crate as one unit; the extra backend work is acceptable for
+# infrequent releases and gives LLVM the largest scope for inlining.
+codegen-units = 1
+# The startup path catches initialization panics and turns them into a fatal
+# error report. Abort would bypass that recovery path.
+panic = "unwind"
+# Disabling debug_assertions removes debug_assert! checks and selects the
+# Windows GUI subsystem and startup error dialog in clicksync-app.
+debug-assertions = false
+# Avoid extra overflow checks in hot analysis arithmetic. Bounds checks and
+# Rust's memory-safety guarantees remain enabled.
+overflow-checks = false
+# Release builds should not trade runtime code for reusable incremental state.
+incremental = false
+# No debug info is shipped: the release zip contains only the executable.
+debug = false
+# Do not request split debug information; there is none to emit. The MSVC
+# linker may still write a local PDB, but it is not part of the release zip.
+split-debuginfo = "off"
+# Strip the executable's symbol table. Any local PDB is not packaged.
+strip = "symbols"
+# Windows resolves DLLs through its search path, not ELF/Mach-O rpaths.
+rpath = false
+
 # Opt-in profile for UI iteration: dependencies are optimized so GPUI stays
 # responsive, workspace crates stay unoptimized so rebuilds stay incremental.
 # `dev` is deliberately untouched so test behavior does not change.
